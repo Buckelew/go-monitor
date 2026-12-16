@@ -86,11 +86,11 @@ func TestRestockSubscriptionUsesStoreTask(t *testing.T) {
 
 	// A product the store task already tracks, pasted from a collection page
 	// without the "www.".
-	rec := postSubscription(t, s, "https://restocktest.myshopify.com/collections/all/products/tee?variant=1", "c-tee")
+	rec := postSubscription(t, s, "https://restocktest.myshopify.com/collections/all/products/tee?variant=1", "web-tee")
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	taskID, it := subscribedItem(t, tx, "c-tee")
+	taskID, it := subscribedItem(t, tx, "web-tee")
 	if taskID != storeTaskID || it.id != trackedID {
 		t.Fatalf("subscription points at task %d item %d, want store task %d item %d", taskID, it.id, storeTaskID, trackedID)
 	}
@@ -104,11 +104,11 @@ func TestRestockSubscriptionUsesStoreTask(t *testing.T) {
 	}
 
 	// A product the store has not listed yet.
-	rec = postSubscription(t, s, "https://restocktest.myshopify.com/products/upcoming-drop", "c-drop")
+	rec = postSubscription(t, s, "https://restocktest.myshopify.com/products/upcoming-drop", "web-drop")
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	taskID, it = subscribedItem(t, tx, "c-drop")
+	taskID, it = subscribedItem(t, tx, "web-drop")
 	if taskID != storeTaskID || it.url != store+"/products/upcoming-drop" || !it.delisted {
 		t.Fatalf("placeholder = task %d %+v, want store task, matching URL, delisted", taskID, it)
 	}
@@ -122,11 +122,11 @@ func TestRestockSubscriptionUsesStoreTask(t *testing.T) {
 
 func TestRestockSubscriptionCreatesStoreTask(t *testing.T) {
 	s, tx := newTxServer(t)
-	rec := postSubscription(t, s, "https://newstoretest.myshopify.com/products/print", "c-print")
+	rec := postSubscription(t, s, "https://newstoretest.myshopify.com/products/print", "web-print")
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	taskID, it := subscribedItem(t, tx, "c-print")
+	taskID, it := subscribedItem(t, tx, "web-print")
 	var taskURL, taskType string
 	tx.QueryRow(`SELECT url, task_type FROM tasks WHERE id = $1`, taskID).Scan(&taskURL, &taskType)
 	if taskURL != "https://newstoretest.myshopify.com" || taskType != "search" {
@@ -140,12 +140,12 @@ func TestRestockSubscriptionCreatesStoreTask(t *testing.T) {
 func TestRestockSubscriptionTwiceIsFine(t *testing.T) {
 	s, tx := newTxServer(t)
 	for i := 0; i < 2; i++ {
-		if rec := postSubscription(t, s, "https://twicetest.myshopify.com/products/tee", "c-twice"); rec.Code != http.StatusSeeOther {
+		if rec := postSubscription(t, s, "https://twicetest.myshopify.com/products/tee", "web-twice"); rec.Code != http.StatusSeeOther {
 			t.Fatalf("attempt %d: status %d: %s", i+1, rec.Code, rec.Body.String())
 		}
 	}
 	var n int
-	tx.QueryRow(`SELECT count(*) FROM task_subscriptions WHERE channel_id = 'c-twice'`).Scan(&n)
+	tx.QueryRow(`SELECT count(*) FROM task_subscriptions WHERE channel_id = 'web-twice'`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("%d subscriptions, want 1", n)
 	}
@@ -157,15 +157,31 @@ func TestRestockSubscriptionRejectsDisabledStoreTask(t *testing.T) {
 		VALUES ('shopify', 'search', 'https://offtest.myshopify.com', 0, false)`); err != nil {
 		t.Fatal(err)
 	}
-	rec := postSubscription(t, s, "https://offtest.myshopify.com/products/tee", "c-off")
+	rec := postSubscription(t, s, "https://offtest.myshopify.com/products/tee", "web-off")
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "disabled") {
 		t.Fatalf("status %d %q, want 400 saying the monitor is disabled", rec.Code, rec.Body.String())
 	}
 }
 
+// LEGO product pages keep their own per-product task.
+func TestRestockSubscriptionLegoKeepsProductTask(t *testing.T) {
+	s, tx := newTxServer(t)
+	const product = "https://www.lego.com/en-us/product/test-set-99999"
+	rec := postSubscription(t, s, product, "web-lego")
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	taskID, it := subscribedItem(t, tx, "web-lego")
+	var taskURL string
+	tx.QueryRow(`SELECT url FROM tasks WHERE id = $1`, taskID).Scan(&taskURL)
+	if taskURL != product || it.url != product {
+		t.Fatalf("task %q item %q, want both at the LEGO product URL", taskURL, it.url)
+	}
+}
+
 func TestRestockSubscriptionRejectsStorePage(t *testing.T) {
 	s, _ := newTxServer(t)
-	rec := postSubscription(t, s, "https://restocktest.myshopify.com/collections/all", "c-x")
+	rec := postSubscription(t, s, "https://restocktest.myshopify.com/collections/all", "web-x")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400 for a non-product URL", rec.Code)
 	}

@@ -168,11 +168,20 @@ function isLegoProductURL(val) {
     if (val.includes('lego.com') && val.includes('/product/')) return true;
     return false;
 }
+// A Shopify or BigCartel product page: restock alerts for that one product,
+// read from its store's feed.
+function isStoreProductURL(platform, val) {
+    let path;
+    try { path = new URL(val.trim()).pathname; } catch (e) { return false; }
+    if (platform === 'shopify') return /\/products\/[^/]+/.test(path);
+    if (platform === 'bigcartel') return /\/product\/[^/]+/.test(path);
+    return false;
+}
 function setModeOptions(platform) {
     const opts = document.querySelectorAll('.mode-option');
     const hint = document.querySelector('.mode-selector + .form-hint');
     const url = document.querySelector('input[name="url"]').value;
-    const restockOnly = platform === 'target' || (platform === 'lego' && isLegoProductURL(url));
+    const restockOnly = platform === 'target' || (platform === 'lego' && isLegoProductURL(url)) || isStoreProductURL(platform, url);
     if (restockOnly) {
         opts.forEach(o => {
             const radio = o.querySelector('input');

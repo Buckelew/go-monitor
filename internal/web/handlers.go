@@ -215,7 +215,8 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	// search task: watch the store, and follow the one product in its feed.
 	var page monitor.ProductPage
 	var storeTask *database.Task
-	if mode == "restock" && platform != monitor.Target {
+	feedRestock := mode == "restock" && (platform == monitor.Shopify || platform == monitor.Bigcartel)
+	if feedRestock {
 		page, err = monitor.ParseProductPage(platform, input)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -287,7 +288,8 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		// restock alert on the next check.
 		var item database.Item
 		var itemErr error
-		if platform == monitor.Target {
+		if !feedRestock {
+			// Target and LEGO watch the product URL itself.
 			item, itemErr = s.queries.UpsertItem(r.Context(), database.UpsertItemParams{
 				TaskID:   dbTask.ID,
 				Url:      taskURL,
