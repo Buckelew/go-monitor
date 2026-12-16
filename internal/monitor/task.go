@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -58,6 +59,17 @@ const (
 // ErrPasswordPage is returned by scrapers when the store has a password page
 // (Shopify 401, BigCartel 403). The scheduler treats this as a non-error.
 var ErrPasswordPage = errors.New("password page")
+
+// StatusError is returned by scrapers for an unexpected HTTP status, so the
+// scheduler can tell a dead page (404) from a block (403, 429).
+type StatusError struct {
+	Code int
+	URL  string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("unexpected status %d from %s", e.Code, e.URL)
+}
 
 type ItemEvent struct {
 	Type   EventType

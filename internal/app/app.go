@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/buckelew/go-monitor/config"
 	"github.com/buckelew/go-monitor/internal/api"
@@ -21,6 +22,10 @@ import (
 	"github.com/buckelew/go-monitor/internal/taskbuild"
 	"github.com/buckelew/go-monitor/internal/web"
 )
+
+// healthStaleAfter is how long the scheduler may go without a successful task
+// run before /healthz reports unhealthy.
+const healthStaleAfter = 5 * time.Minute
 
 func Run(cfg *config.Config) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -82,6 +87,22 @@ func Run(cfg *config.Config) {
 
 	// Scheduler
 	scheduler := monitor.NewScheduler(queries, eventHub)
+
+	// Health check on the pprof port (127.0.0.1:6060 on the host). Fails when no
+	// task has completed a run for healthStaleAfter; deploy/watchdog.sh polls it.
+	startedAt := time.Now()
+	http.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		last := scheduler.LastSuccess()
+		if last.IsZero() && time.Since(startedAt) < healthStaleAfter {
+			fmt.Fprintln(w, "starting")
+			return
+		}
+		if time.Since(last) > healthStaleAfter {
+			http.Error(w, fmt.Sprintf("no successful task run since %s", last.Format(time.RFC3339)), http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintf(w, "ok, last run %s\n", last.Format(time.RFC3339))
+	})
 
 	buildTask := func(ctx context.Context, q *database.Queries, t database.Task) (monitor.Task, error) {
 		return taskbuild.BuildTask(ctx, q, t, solverClient, proxyRegistry)

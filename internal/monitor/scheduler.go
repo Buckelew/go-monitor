@@ -3,8 +3,10 @@ package monitor
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/buckelew/go-monitor/internal/database"
@@ -16,7 +18,32 @@ const (
 	defaultInterval  = 3 * time.Second        // when platform has 0 proxies
 	minCycleTime     = 1 * time.Second        // no task runs more often than this
 	proxyRefreshFreq = 30 * time.Second       // how often to re-query proxy count
+
+	backoffBase     = 2 * time.Second // wait after the first error in a row
+	backoffCap      = 2 * time.Minute // most a failing task waits between runs
+	deadPageBackoff = time.Hour       // most a 404/410 page waits between rechecks
 )
+
+// backoffDelay is how long a task waits after its fails-th error in a row:
+// doubling from 2s, capped at 2 minutes, or 1 hour for a page that is gone.
+func backoffDelay(fails int, err error) time.Duration {
+	limit := backoffCap
+	var se *StatusError
+	if errors.As(err, &se) && (se.Code == 404 || se.Code == 410) {
+		limit = deadPageBackoff
+	}
+	if fails < 1 {
+		fails = 1
+	}
+	if fails > 20 {
+		return limit
+	}
+	d := backoffBase << (fails - 1)
+	if d > limit {
+		return limit
+	}
+	return d
+}
 
 type Scheduler struct {
 	mu      sync.Mutex
@@ -25,6 +52,19 @@ type Scheduler struct {
 	hub     *hub.Hub
 	wg      sync.WaitGroup
 	addCh   chan Task
+
+	// lastSuccess is the unix nano time of the newest successful task run,
+	// read by the health check.
+	lastSuccess atomic.Int64
+}
+
+// LastSuccess returns when any task last completed a run (zero if none yet).
+func (s *Scheduler) LastSuccess() time.Time {
+	n := s.lastSuccess.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
 }
 
 func NewScheduler(queries *database.Queries, hub *hub.Hub) *Scheduler {
@@ -99,31 +139,37 @@ func (s *Scheduler) routeTask(ctx context.Context, task Task) {
 
 func (s *Scheduler) newRunner(p Platform, tasks []Task) *platformRunner {
 	return &platformRunner{
-		platform: p,
-		tasks:    tasks,
-		lastRun:  make(map[int32]time.Time),
-		notFirst: make(map[int32]bool),
-		sem:      make(chan struct{}, 1), // sized once in run() after first proxy count
-		queries:  s.queries,
-		hub:      s.hub,
-		wg:       &s.wg,
+		platform:    p,
+		tasks:       tasks,
+		lastRun:     make(map[int32]time.Time),
+		notFirst:    make(map[int32]bool),
+		fails:       make(map[int32]int),
+		notBefore:   make(map[int32]time.Time),
+		lastSuccess: &s.lastSuccess,
+		sem:         make(chan struct{}, 1), // sized once in run() after first proxy count
+		queries:     s.queries,
+		hub:         s.hub,
+		wg:          &s.wg,
 	}
 }
 
 // platformRunner drives round-robin execution for a single platform.
 type platformRunner struct {
-	platform   Platform
-	mu         sync.RWMutex
-	tasks      []Task
-	cursor     int
-	lastRun    map[int32]time.Time
-	notFirst   map[int32]bool // cached: true once a task has completed at least one run
-	proxyCount int64
-	ticker     *time.Ticker
-	sem        chan struct{}
-	queries    database.Queries
-	hub        *hub.Hub
-	wg         *sync.WaitGroup
+	platform    Platform
+	mu          sync.RWMutex
+	tasks       []Task
+	cursor      int
+	lastRun     map[int32]time.Time
+	notFirst    map[int32]bool      // cached: true once a task has completed at least one run
+	fails       map[int32]int       // consecutive errors per task
+	notBefore   map[int32]time.Time // a failing task does not run again before this
+	lastSuccess *atomic.Int64
+	proxyCount  int64
+	ticker      *time.Ticker
+	sem         chan struct{}
+	queries     database.Queries
+	hub         *hub.Hub
+	wg          *sync.WaitGroup
 }
 
 func (r *platformRunner) addTask(task Task) {
@@ -245,6 +291,9 @@ func (r *platformRunner) nextEligible() Task {
 		task := r.tasks[idx]
 		r.cursor = (idx + 1) % n
 
+		if time.Now().Before(r.notBefore[task.ID()]) {
+			continue
+		}
 		if time.Since(r.lastRun[task.ID()]) >= minCycleTime {
 			r.lastRun[task.ID()] = time.Now()
 			return task
@@ -258,8 +307,9 @@ func (r *platformRunner) executeTask(ctx context.Context, task Task) {
 
 	startedAt := time.Now()
 	result, err := task.Run(ctx)
+	wait := r.recordResult(task.ID(), err)
 	if err != nil {
-		log.Printf("[task %d] run failed: %v", task.ID(), err)
+		log.Printf("[task %d] run failed: %v (retrying in %v)", task.ID(), err, wait)
 		r.insertTaskRun(ctx, task.ID(), startedAt, "error", err.Error(), nil)
 		return
 	}
@@ -276,6 +326,24 @@ func (r *platformRunner) executeTask(ctx context.Context, task Task) {
 			r.hub.Publish(hub.Event{TaskID: task.ID(), Data: event})
 		}
 	}
+}
+
+// recordResult updates a task's error streak. After an error the task waits
+// backoffDelay before it can run again; a success clears the streak and marks
+// the scheduler healthy. Returns the wait (zero on success).
+func (r *platformRunner) recordResult(taskID int32, err error) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
+		r.fails[taskID]++
+		wait := backoffDelay(r.fails[taskID], err)
+		r.notBefore[taskID] = time.Now().Add(wait)
+		return wait
+	}
+	delete(r.fails, taskID)
+	delete(r.notBefore, taskID)
+	r.lastSuccess.Store(time.Now().UnixNano())
+	return 0
 }
 
 func (r *platformRunner) insertTaskRun(ctx context.Context, taskID int32, startedAt time.Time, status string, errMsg string, meta *FetchMeta) {

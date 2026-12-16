@@ -2,8 +2,11 @@ package httpclient
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	tls_client "github.com/bogdanfinn/tls-client"
 	"github.com/bogdanfinn/tls-client/profiles"
@@ -11,9 +14,13 @@ import (
 
 type Client struct {
 	inner        tls_client.HttpClient
+	plain        *http.Client
+	proxyURL     atomic.Pointer[url.URL] // proxy the plain client sends through; nil = direct
 	rotator      *ProxyRotator
 	currentProxy string // last proxy URL set by RotateProxy
 }
+
+const plainTimeout = 30 * time.Second
 
 var clientOptions = []tls_client.HttpClientOption{
 	tls_client.WithTimeoutSeconds(30),
@@ -40,7 +47,38 @@ func New(rotator *ProxyRotator) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{inner: inner, rotator: rotator, currentProxy: proxy}, nil
+	c := &Client{inner: inner, rotator: rotator, currentProxy: proxy}
+	c.plain = &http.Client{
+		Timeout: plainTimeout,
+		Transport: &http.Transport{
+			Proxy:               func(*http.Request) (*url.URL, error) { return c.proxyURL.Load(), nil },
+			MaxIdleConnsPerHost: 2,
+			IdleConnTimeout:     90 * time.Second,
+		},
+	}
+	c.setPlainProxy(proxy)
+	return c, nil
+}
+
+// Plain returns a standard Go HTTP client that uses the same proxy as the
+// tls-client. Shopify, BigCartel and Squarespace use it: since 2026-12 a
+// browser TLS fingerprint or User-Agent gets Shopify's 403 bot check or a 429,
+// while Go's own client with its default User-Agent gets 200.
+func (c *Client) Plain() *http.Client {
+	return c.plain
+}
+
+func (c *Client) setPlainProxy(proxy string) {
+	if proxy == "" {
+		c.proxyURL.Store(nil)
+		return
+	}
+	u, err := url.Parse(proxy)
+	if err != nil {
+		c.proxyURL.Store(nil)
+		return
+	}
+	c.proxyURL.Store(u)
 }
 
 // RotateProxy switches to the next proxy. If the proxy hasn't changed,
@@ -63,6 +101,7 @@ func (c *Client) RotateProxy() error {
 	c.inner.CloseIdleConnections()
 	c.inner = inner
 	c.currentProxy = proxy
+	c.setPlainProxy(proxy)
 	return nil
 }
 
@@ -87,6 +126,7 @@ func (c *Client) SetRotator(rotator *ProxyRotator) {
 			c.inner.CloseIdleConnections()
 			c.inner = inner
 			c.currentProxy = proxy
+			c.setPlainProxy(proxy)
 		}
 	}
 }

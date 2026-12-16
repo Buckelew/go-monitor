@@ -51,7 +51,7 @@ func (s *SearchReddit) FetchProducts(ctx context.Context) (*monitor.FetchResult,
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, s.URL)
+		return nil, &monitor.StatusError{Code: resp.StatusCode, URL: s.URL}
 	}
 
 	cr := &monitor.CountingReader{R: resp.Body}

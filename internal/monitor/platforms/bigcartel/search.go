@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	http "github.com/bogdanfinn/fhttp"
+	"net/http"
 
 	"github.com/buckelew/go-monitor/internal/httpclient"
 	"github.com/buckelew/go-monitor/internal/monitor"
@@ -40,7 +40,7 @@ func (s *SearchBigCartel) FetchProducts(ctx context.Context) (*monitor.FetchResu
 	}
 
 	start := time.Now()
-	resp, err := s.client.Inner().Do(req)
+	resp, err := s.client.Plain().Do(req)
 	duration := time.Since(start)
 	if err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func (s *SearchBigCartel) FetchProducts(ctx context.Context) (*monitor.FetchResu
 		return nil, monitor.ErrPasswordPage
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, s.URL)
+		return nil, &monitor.StatusError{Code: resp.StatusCode, URL: s.URL}
 	}
 
 	cr := &monitor.CountingReader{R: resp.Body}

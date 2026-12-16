@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	http "github.com/bogdanfinn/fhttp"
+	"net/http"
 
 	"github.com/buckelew/go-monitor/internal/httpclient"
 	"github.com/buckelew/go-monitor/internal/monitor"
@@ -44,7 +44,7 @@ func (s *SearchSquarespace) FetchProducts(ctx context.Context) (*monitor.FetchRe
 		}
 
 		start := time.Now()
-		resp, err := s.client.Inner().Do(req)
+		resp, err := s.client.Plain().Do(req)
 		totalDuration += time.Since(start)
 		if err != nil {
 			return nil, err
@@ -52,7 +52,7 @@ func (s *SearchSquarespace) FetchProducts(ctx context.Context) (*monitor.FetchRe
 
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
-			return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, s.URL)
+			return nil, &monitor.StatusError{Code: resp.StatusCode, URL: s.URL}
 		}
 
 		// Stream-parse items and pagination in a single pass, avoiding
