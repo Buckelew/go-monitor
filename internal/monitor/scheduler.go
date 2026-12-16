@@ -441,7 +441,10 @@ func (s *Scheduler) deleteOldTaskRuns(ctx context.Context) {
 //	----------+-------------+---------+---------
 //	"all"     |     yes     |   yes   |   yes      (store-level, all events)
 //	"new"     |     yes     |   no    |   no       (store-level, new listings only)
-//	"restock" |     no      |   yes   |   yes      (product-level, item_id must match)
+//	"restock" |  in stock*  |   yes   |   yes      (product-level, item_id must match)
+//
+// * A product subscription's item can first appear as a new product (it was
+// subscribed to before the store listed it); that alerts only if it is in stock.
 func ShouldNotify(sub database.TaskSubscription, event ItemEvent) bool {
 	switch sub.Mode {
 	case "all":
@@ -449,8 +452,9 @@ func ShouldNotify(sub database.TaskSubscription, event ItemEvent) bool {
 	case "new":
 		return event.Type == EventNewProduct
 	case "restock":
-		return (event.Type == EventRestock || event.Type == EventDelisted) &&
-			sub.ItemID.Valid && event.ItemID == sub.ItemID.Int32
+		matches := event.Type == EventRestock || event.Type == EventDelisted ||
+			(event.Type == EventNewProduct && event.Item.InStock)
+		return matches && sub.ItemID.Valid && event.ItemID == sub.ItemID.Int32
 	default:
 		return false
 	}

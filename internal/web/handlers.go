@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -229,8 +230,14 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		for i := range tasks {
 			if tasks[i].Platform == string(platform) && tasks[i].TaskType == "search" && monitor.SameStore(tasks[i].Url, page.StoreURL) {
 				storeTask = &tasks[i]
-				break
+				if tasks[i].Enabled {
+					break
+				}
 			}
+		}
+		if storeTask != nil && !storeTask.Enabled {
+			http.Error(w, "the monitor for "+storeTask.Url+" is disabled; enable it to get restock alerts", http.StatusBadRequest)
+			return
 		}
 	}
 
@@ -241,8 +248,10 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		proxyListID = sql.NullInt32{Int32: proxyList.ID, Valid: true}
 	}
 
-	// Look up or auto-create task
+	// Look up or auto-create task. A new task joins the scheduler only after
+	// its subscription's item exists, so its first check already sees it.
 	var dbTask database.Task
+	newTask := false
 	if storeTask != nil {
 		dbTask = *storeTask
 	} else {
@@ -262,15 +271,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 			return
 		}
 
-		// Build and add task to the running scheduler
-		if s.buildTask != nil && s.scheduler != nil {
-			task, buildErr := s.buildTask(r.Context(), s.queries, dbTask)
-			if buildErr != nil {
-				log.Printf("failed to build task %d: %v", dbTask.ID, buildErr)
-			} else {
-				s.scheduler.AddTask(r.Context(), task)
-			}
-		}
+		newTask = true
 	}
 
 	// Create subscription
@@ -309,10 +310,22 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		http.Error(w, "invalid mode", http.StatusBadRequest)
 		return
 	}
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil // already subscribed: ON CONFLICT DO NOTHING returns no row
+	}
 	if err != nil {
 		log.Printf("failed to create subscription: %v", err)
 		http.Error(w, "failed to create subscription", http.StatusInternalServerError)
 		return
+	}
+
+	if newTask && s.buildTask != nil && s.scheduler != nil {
+		task, buildErr := s.buildTask(r.Context(), s.queries, dbTask)
+		if buildErr != nil {
+			log.Printf("failed to build task %d: %v", dbTask.ID, buildErr)
+		} else {
+			s.scheduler.AddTask(r.Context(), task)
+		}
 	}
 
 	http.Redirect(w, r, "/dashboard?server="+guildID, http.StatusSeeOther)

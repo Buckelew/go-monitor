@@ -44,7 +44,7 @@ func (q *Queries) CreatePlaceholderItem(ctx context.Context, arg CreatePlacehold
 const upsertItem = `-- name: UpsertItem :one
 INSERT INTO items (task_id, url, platform, data, in_stock)
 VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (task_id, url) DO UPDATE SET in_stock = EXCLUDED.in_stock, data = EXCLUDED.data
+ON CONFLICT (task_id, url) DO UPDATE SET in_stock = EXCLUDED.in_stock, data = EXCLUDED.data, delisted = false
 RETURNING id, task_id, url, platform, created_at, data, delisted, in_stock
 `
 

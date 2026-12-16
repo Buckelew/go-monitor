@@ -117,6 +117,7 @@ func TestProductRestockSubscription(t *testing.T) {
 	// p3 goes in stock: alert.
 	set(in("p1"), in("p2"), in("p3"))
 	assert.Equal(t, []string{"c-p3 restock"}, runAndRoute(t, task, q, storeTask.ID))
+	assert.Empty(t, runAndRoute(t, task, q, storeTask.ID), "still in stock: no repeat")
 
 	// p1 is taken down: its subscriber hears it was removed.
 	set(in("p2"), in("p3"))
@@ -147,5 +148,79 @@ func TestProductRestockListedInStockAtOnce(t *testing.T) {
 		shopifyFixture{Handle: "old", Title: "old", Available: true},
 		shopifyFixture{Handle: "drop", Title: "drop", Available: true},
 	))
-	assert.Equal(t, []string{"c-drop restock"}, runAndRoute(t, task, q, storeTask.ID))
+	assert.Equal(t, []string{"c-drop new_product"}, runAndRoute(t, task, q, storeTask.ID))
+	assert.Empty(t, runAndRoute(t, task, q, storeTask.ID), "no repeat")
+}
+
+// A store's "new" and "all" subscribers must still hear about a product that
+// someone subscribed to before it was listed.
+func TestPlaceholderStillAnnouncesNewProduct(t *testing.T) {
+	truncateTables(t)
+	ctx := context.Background()
+	store := &fakeStore{}
+	server := httptest.NewServer(store)
+	defer server.Close()
+
+	storeTask := createTestTask(t, "shopify", server.URL)
+	q := database.New(testDB)
+	client, err := httpclient.New(nil)
+	require.NoError(t, err)
+	task := monitor.NewSearchTask(*q, shopify.NewSearchShopify(server.URL, client), storeTask, nil)
+
+	store.SetResponse(makeShopifyResponse(shopifyFixture{Handle: "old", Title: "old", Available: true}))
+	runAndRoute(t, task, q, storeTask.ID)
+
+	for _, sub := range []struct{ channel, mode string }{{"c-new", "new"}, {"c-all", "all"}} {
+		_, err := q.CreateStoreSubscription(ctx, database.CreateStoreSubscriptionParams{
+			TaskID: storeTask.ID, ChannelID: sub.channel, Mode: sub.mode,
+			GuildID: sql.NullString{String: "guild", Valid: true},
+		})
+		require.NoError(t, err)
+	}
+	subscribeToProduct(t, q, storeTask, server.URL+"/products/drop", "c-drop")
+	assert.Empty(t, runAndRoute(t, task, q, storeTask.ID), "placeholder is not reported as removed")
+
+	// Listed sold out: the store's subscribers see a new product; the product
+	// subscriber waits for stock.
+	store.SetResponse(makeShopifyResponse(
+		shopifyFixture{Handle: "old", Title: "old", Available: true},
+		shopifyFixture{Handle: "drop", Title: "drop", Available: false},
+	))
+	assert.Equal(t, []string{"c-all new_product", "c-new new_product"}, runAndRoute(t, task, q, storeTask.ID))
+
+	// Goes in stock: a restock for the product subscriber and "all".
+	store.SetResponse(makeShopifyResponse(
+		shopifyFixture{Handle: "old", Title: "old", Available: true},
+		shopifyFixture{Handle: "drop", Title: "drop", Available: true},
+	))
+	assert.Equal(t, []string{"c-all restock", "c-drop restock"}, runAndRoute(t, task, q, storeTask.ID))
+}
+
+// A store's "all" subscribers do not get a restock for a product that comes
+// back sold out after being removed.
+func TestReappearingSoldOutIsNotARestock(t *testing.T) {
+	truncateTables(t)
+	store := &fakeStore{}
+	server := httptest.NewServer(store)
+	defer server.Close()
+
+	storeTask := createTestTask(t, "shopify", server.URL)
+	q := database.New(testDB)
+	client, err := httpclient.New(nil)
+	require.NoError(t, err)
+	task := monitor.NewSearchTask(*q, shopify.NewSearchShopify(server.URL, client), storeTask, nil)
+	_, err = q.CreateStoreSubscription(context.Background(), database.CreateStoreSubscriptionParams{
+		TaskID: storeTask.ID, ChannelID: "c-all", Mode: "all", GuildID: sql.NullString{String: "guild", Valid: true},
+	})
+	require.NoError(t, err)
+
+	both := makeShopifyResponse(shopifyFixture{Handle: "a", Title: "a", Available: true}, shopifyFixture{Handle: "b", Title: "b", Available: true})
+	store.SetResponse(both)
+	runAndRoute(t, task, q, storeTask.ID)
+	store.SetResponse(makeShopifyResponse(shopifyFixture{Handle: "a", Title: "a", Available: true}))
+	assert.Equal(t, []string{"c-all delisted"}, runAndRoute(t, task, q, storeTask.ID))
+	store.SetResponse(makeShopifyResponse(shopifyFixture{Handle: "a", Title: "a", Available: true}, shopifyFixture{Handle: "b", Title: "b", Available: false}))
+	assert.Empty(t, runAndRoute(t, task, q, storeTask.ID))
+	store.SetResponse(both)
+	assert.Equal(t, []string{"c-all restock"}, runAndRoute(t, task, q, storeTask.ID))
 }

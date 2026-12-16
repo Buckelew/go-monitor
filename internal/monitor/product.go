@@ -38,17 +38,15 @@ func ParseProductPage(platform Platform, rawURL string) (ProductPage, error) {
 		return ProductPage{}, fmt.Errorf("restock alerts work for Shopify and BigCartel product pages, not %s", platform)
 	}
 
+	// Scan from the end: the slug follows the last marker (a collection can
+	// itself be named "products"). Handles and permalinks are lowercase.
 	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
-	for i := 0; i+1 < len(segments); i++ {
+	for i := len(segments) - 2; i >= 0; i-- {
 		if segments[i] == marker && segments[i+1] != "" {
-			scheme := u.Scheme
-			if scheme == "" {
-				scheme = "https"
-			}
 			return ProductPage{
 				Platform: platform,
-				StoreURL: scheme + "://" + strings.ToLower(u.Host),
-				Slug:     segments[i+1],
+				StoreURL: u.Scheme + "://" + strings.ToLower(u.Host),
+				Slug:     strings.ToLower(segments[i+1]),
 			}, nil
 		}
 	}

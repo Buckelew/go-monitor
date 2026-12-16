@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	gojson "github.com/goccy/go-json"
 
@@ -125,15 +126,21 @@ func (s *SearchTask) Run(ctx context.Context) (*TaskResult, error) {
 		// avoiding expensive per-item JSONB writes on every cycle.
 		needsDataUpdate := false
 
-		// Un-delist if it was previously delisted (product reappeared). It is a
-		// restock only if it came back in stock; one that reappears sold out
-		// alerts later, when it goes in stock.
+		// Un-delist if it was previously delisted (product reappeared). A
+		// restock subscription's placeholder (no data yet) appearing for the
+		// first time is a new product. Otherwise it is a restock only if it
+		// came back in stock; one that reappears sold out alerts later, when
+		// it goes in stock.
 		if existing.Delisted {
 			if err := s.queries.UndelistItem(ctx, existing.ID); err != nil {
 				log.Printf("[task %d] failed to un-delist item %s: %v", s.id, item.URL, err)
 			}
-			if item.InStock {
-				prevData := s.getItemData(ctx, existing.ID)
+			prevData := s.getItemData(ctx, existing.ID)
+			switch {
+			case isPlaceholderData(prevData):
+				events = append(events, ItemEvent{Type: EventNewProduct, Item: item, ItemID: existing.ID})
+				s.insertEvent(ctx, existing.ID, prevData, item.Data)
+			case item.InStock:
 				events = append(events, ItemEvent{Type: EventRestock, Item: item, ItemID: existing.ID})
 				s.insertEvent(ctx, existing.ID, prevData, item.Data)
 			}
@@ -191,6 +198,13 @@ func (s *SearchTask) Run(ctx context.Context) (*TaskResult, error) {
 	}
 
 	return &TaskResult{Success: true, Events: events, Meta: &meta}, nil
+}
+
+// isPlaceholderData reports whether item data is the empty object a restock
+// subscription's placeholder starts with (see GetOrCreateProductItem).
+func isPlaceholderData(data json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(data))
+	return trimmed == "" || trimmed == "{}"
 }
 
 func (s *SearchTask) getItemData(ctx context.Context, itemID int32) json.RawMessage {

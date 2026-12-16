@@ -38,7 +38,9 @@ func TestShouldNotify(t *testing.T) {
 		// "restock" mode matches restock+delisted when item_id matches
 		{"restock matches restock with matching item", restockSub, ItemEvent{Type: EventRestock, ItemID: 42}, true},
 		{"restock matches delisted with matching item", restockSub, ItemEvent{Type: EventDelisted, ItemID: 42}, true},
-		{"restock ignores new_product", restockSub, ItemEvent{Type: EventNewProduct, ItemID: 42}, false},
+		{"restock ignores sold-out new_product", restockSub, ItemEvent{Type: EventNewProduct, ItemID: 42}, false},
+		{"restock matches in-stock new_product for its item", restockSub, ItemEvent{Type: EventNewProduct, ItemID: 42, Item: Item{InStock: true}}, true},
+		{"restock ignores in-stock new_product for another item", restockSub, ItemEvent{Type: EventNewProduct, ItemID: 99, Item: Item{InStock: true}}, false},
 		{"restock ignores wrong item_id", restockSub, ItemEvent{Type: EventRestock, ItemID: 99}, false},
 		{"restock ignores zero item_id", restockSub, ItemEvent{Type: EventRestock, ItemID: 0}, false},
 

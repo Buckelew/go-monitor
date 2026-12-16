@@ -14,6 +14,8 @@ func TestParseProductPage(t *testing.T) {
 		{"shopify product", Shopify, "https://shop.example.com/products/blue-tee", "https://shop.example.com", "blue-tee", false},
 		{"shopify under a collection", Shopify, "https://emekstudios.com/collections/studio-release/products/angine-de-poitrine-hieroglyphs?variant=1", "https://emekstudios.com", "angine-de-poitrine-hieroglyphs", false},
 		{"host is lowercased", Shopify, "https://Shop.Example.com/products/x/", "https://shop.example.com", "x", false},
+		{"slug follows the last marker", Shopify, "https://x.com/collections/products/products/tee", "https://x.com", "tee", false},
+		{"uppercase handle lowercased", Shopify, "https://x.com/products/Blue-Tee", "https://x.com", "blue-tee", false},
 		{"bigcartel product", Bigcartel, "https://maxloeffler.bigcartel.com/product/foil-print", "https://maxloeffler.bigcartel.com", "foil-print", false},
 		{"store page is not a product", Shopify, "https://shop.example.com/collections/all", "", "", true},
 		{"products with no handle", Shopify, "https://shop.example.com/products/", "", "", true},

@@ -137,6 +137,32 @@ func TestRestockSubscriptionCreatesStoreTask(t *testing.T) {
 	}
 }
 
+func TestRestockSubscriptionTwiceIsFine(t *testing.T) {
+	s, tx := newTxServer(t)
+	for i := 0; i < 2; i++ {
+		if rec := postSubscription(t, s, "https://twicetest.myshopify.com/products/tee", "c-twice"); rec.Code != http.StatusSeeOther {
+			t.Fatalf("attempt %d: status %d: %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	var n int
+	tx.QueryRow(`SELECT count(*) FROM task_subscriptions WHERE channel_id = 'c-twice'`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("%d subscriptions, want 1", n)
+	}
+}
+
+func TestRestockSubscriptionRejectsDisabledStoreTask(t *testing.T) {
+	s, tx := newTxServer(t)
+	if _, err := tx.Exec(`INSERT INTO tasks (platform, task_type, url, delay, enabled)
+		VALUES ('shopify', 'search', 'https://offtest.myshopify.com', 0, false)`); err != nil {
+		t.Fatal(err)
+	}
+	rec := postSubscription(t, s, "https://offtest.myshopify.com/products/tee", "c-off")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "disabled") {
+		t.Fatalf("status %d %q, want 400 saying the monitor is disabled", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRestockSubscriptionRejectsStorePage(t *testing.T) {
 	s, _ := newTxServer(t)
 	rec := postSubscription(t, s, "https://restocktest.myshopify.com/collections/all", "c-x")
