@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"net/http"
+	"strings"
 
 	"github.com/buckelew/go-monitor/internal/httpclient"
 	"github.com/buckelew/go-monitor/internal/monitor"
@@ -71,6 +72,11 @@ func (s *SearchShopify) FetchProducts(ctx context.Context) (*monitor.FetchResult
 		}
 		totalBodySize += cr.N
 
+		proxyIP, _, _ := strings.Cut(s.client.CurrentProxyRaw(), ":")
+		for i := range items {
+			items[i].Page = page
+			items[i].ProxyIP = proxyIP
+		}
 		allItems = append(allItems, items...)
 
 		// Less than 250 means we've reached the last page

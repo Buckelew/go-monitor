@@ -3,6 +3,7 @@ package monitor_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"sort"
@@ -108,6 +109,22 @@ func TestProductRestockSubscription(t *testing.T) {
 	// Sells out, then restocks again: alerts again.
 	set(in("p1"), out("p2"))
 	assert.Empty(t, runAndRoute(t, task, q, storeTask.ID))
+
+	// The sellout is in the event history with where it was read.
+	var newState []byte
+	require.NoError(t, testDB.QueryRow(`SELECT new_state FROM item_events WHERE item_id = $1 ORDER BY id DESC LIMIT 1`, p2.ID).Scan(&newState))
+	var soldOut struct {
+		Variants []struct{ Available bool } `json:"variants"`
+		Seen     struct {
+			At   string `json:"at"`
+			Page int    `json:"page"`
+		} `json:"_seen"`
+	}
+	require.NoError(t, json.Unmarshal(newState, &soldOut))
+	require.Len(t, soldOut.Variants, 1)
+	assert.False(t, soldOut.Variants[0].Available, "latest event is the sellout")
+	assert.Equal(t, 1, soldOut.Seen.Page)
+	assert.NotEmpty(t, soldOut.Seen.At)
 	set(in("p1"), in("p2"))
 	assert.Equal(t, []string{"c-p2 restock"}, runAndRoute(t, task, q, storeTask.ID))
 

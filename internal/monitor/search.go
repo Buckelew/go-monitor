@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	gojson "github.com/goccy/go-json"
 
@@ -151,8 +152,14 @@ func (s *SearchTask) Run(ctx context.Context) (*TaskResult, error) {
 		if !existing.Delisted && !existing.InStock && item.InStock {
 			prevData := s.getItemData(ctx, existing.ID)
 			events = append(events, ItemEvent{Type: EventRestock, Item: item, ItemID: existing.ID})
-			s.insertEvent(ctx, existing.ID, prevData, item.Data)
+			s.insertEvent(ctx, existing.ID, prevData, withSource(item))
 			needsDataUpdate = true
+		}
+
+		// Record a sellout too (no alert), so a later restock alert can be
+		// checked: when it read sold out, on which page, through which proxy.
+		if !existing.Delisted && existing.InStock && !item.InStock {
+			s.insertEvent(ctx, existing.ID, s.getItemData(ctx, existing.ID), withSource(item))
 		}
 
 		// Update in_stock if changed
@@ -198,6 +205,25 @@ func (s *SearchTask) Run(ctx context.Context) (*TaskResult, error) {
 	}
 
 	return &TaskResult{Success: true, Events: events, Meta: &meta}, nil
+}
+
+// withSource returns the item's data with a "_seen" field saying when and
+// where this copy was read, for the event history.
+func withSource(item Item) json.RawMessage {
+	var data map[string]any
+	if err := json.Unmarshal(item.Data, &data); err != nil || data == nil {
+		data = map[string]any{}
+	}
+	data["_seen"] = map[string]any{
+		"at":       time.Now().UTC().Format(time.RFC3339Nano),
+		"page":     item.Page,
+		"proxy_ip": item.ProxyIP,
+	}
+	out, err := json.Marshal(data)
+	if err != nil {
+		return item.Data
+	}
+	return out
 }
 
 // isPlaceholderData reports whether item data is the empty object a restock

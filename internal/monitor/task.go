@@ -44,6 +44,12 @@ type Item struct {
 	InStock  bool
 	ImageURL string
 	Data     json.RawMessage
+
+	// Where this copy of the item came from, recorded on stock-change events
+	// so a restock alert can be checked later. Page is 0 when not paginated;
+	// ProxyIP is the proxy's host only, never its login.
+	Page    int
+	ProxyIP string
 }
 
 type EventType string
