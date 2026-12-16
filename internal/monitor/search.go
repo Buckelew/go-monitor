@@ -125,14 +125,18 @@ func (s *SearchTask) Run(ctx context.Context) (*TaskResult, error) {
 		// avoiding expensive per-item JSONB writes on every cycle.
 		needsDataUpdate := false
 
-		// Un-delist if it was previously delisted (product reappeared)
+		// Un-delist if it was previously delisted (product reappeared). It is a
+		// restock only if it came back in stock; one that reappears sold out
+		// alerts later, when it goes in stock.
 		if existing.Delisted {
 			if err := s.queries.UndelistItem(ctx, existing.ID); err != nil {
 				log.Printf("[task %d] failed to un-delist item %s: %v", s.id, item.URL, err)
 			}
-			prevData := s.getItemData(ctx, existing.ID)
-			events = append(events, ItemEvent{Type: EventRestock, Item: item, ItemID: existing.ID})
-			s.insertEvent(ctx, existing.ID, prevData, item.Data)
+			if item.InStock {
+				prevData := s.getItemData(ctx, existing.ID)
+				events = append(events, ItemEvent{Type: EventRestock, Item: item, ItemID: existing.ID})
+				s.insertEvent(ctx, existing.ID, prevData, item.Data)
+			}
 			needsDataUpdate = true
 		}
 

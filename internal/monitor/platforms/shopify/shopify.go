@@ -113,7 +113,7 @@ func parseItems(r io.Reader, baseURL string) ([]monitor.Item, error) {
 			}
 
 			items = append(items, monitor.Item{
-				URL:      fmt.Sprintf("%s/products/%s", baseURL, monitor.SanitizeSlug(p.Handle)),
+				URL:      monitor.ItemURL(monitor.Shopify, baseURL, p.Handle),
 				Title:    p.Title,
 				InStock:  inStock,
 				ImageURL: imageURL,

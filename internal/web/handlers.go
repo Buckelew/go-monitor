@@ -210,6 +210,30 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		mode = "restock" // Target only supports restock
 	}
 
+	// A restock alert for a Shopify or BigCartel product rides on its store's
+	// search task: watch the store, and follow the one product in its feed.
+	var page monitor.ProductPage
+	var storeTask *database.Task
+	if mode == "restock" && platform != monitor.Target {
+		page, err = monitor.ParseProductPage(platform, input)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		taskURL = page.StoreURL
+		tasks, err := s.queries.GetTasks(r.Context())
+		if err != nil {
+			http.Error(w, "failed to look up tasks", http.StatusInternalServerError)
+			return
+		}
+		for i := range tasks {
+			if tasks[i].Platform == string(platform) && tasks[i].TaskType == "search" && monitor.SameStore(tasks[i].Url, page.StoreURL) {
+				storeTask = &tasks[i]
+				break
+			}
+		}
+	}
+
 	// Look up proxy list for this platform
 	var proxyListID sql.NullInt32
 	proxyList, plErr := s.queries.GetProxyListByPlatform(r.Context(), string(platform))
@@ -218,7 +242,12 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	}
 
 	// Look up or auto-create task
-	dbTask, err := s.queries.GetTaskByURL(r.Context(), taskURL)
+	var dbTask database.Task
+	if storeTask != nil {
+		dbTask = *storeTask
+	} else {
+		dbTask, err = s.queries.GetTaskByURL(r.Context(), taskURL)
+	}
 	if err != nil {
 		dbTask, err = s.queries.CreateTask(r.Context(), database.CreateTaskParams{
 			Platform:    string(platform),
@@ -252,14 +281,22 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 			TaskID: dbTask.ID, ChannelID: channelID, Mode: mode, GuildID: guildIDNull,
 		})
 	case "restock":
-		// Create the item row so we have an item_id for the product subscription.
-		item, itemErr := s.queries.UpsertItem(r.Context(), database.UpsertItemParams{
-			TaskID:   dbTask.ID,
-			Url:      taskURL,
-			Platform: string(platform),
-			Data:     json.RawMessage(`{}`),
-			InStock:  false,
-		})
+		// Find the item row for the product subscription. Never overwrite one
+		// the task already tracks: resetting its stock would send a false
+		// restock alert on the next check.
+		var item database.Item
+		var itemErr error
+		if platform == monitor.Target {
+			item, itemErr = s.queries.UpsertItem(r.Context(), database.UpsertItemParams{
+				TaskID:   dbTask.ID,
+				Url:      taskURL,
+				Platform: string(platform),
+				Data:     json.RawMessage(`{}`),
+				InStock:  false,
+			})
+		} else {
+			item, itemErr = monitor.GetOrCreateProductItem(r.Context(), s.queries, dbTask, page)
+		}
 		if itemErr != nil {
 			log.Printf("failed to create item for restock sub: %v", itemErr)
 			http.Error(w, "failed to create item", http.StatusInternalServerError)

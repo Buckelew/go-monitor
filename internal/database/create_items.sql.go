@@ -10,6 +10,37 @@ import (
 	"encoding/json"
 )
 
+const createPlaceholderItem = `-- name: CreatePlaceholderItem :one
+INSERT INTO items (task_id, url, platform, data, in_stock, delisted)
+VALUES ($1, $2, $3, '{}', false, true)
+ON CONFLICT (task_id, url) DO NOTHING
+RETURNING id, task_id, url, platform, created_at, data, delisted, in_stock
+`
+
+type CreatePlaceholderItemParams struct {
+	TaskID   int32  `json:"task_id"`
+	Url      string `json:"url"`
+	Platform string `json:"platform"`
+}
+
+// An item a restock subscription points at before the store's search task
+// has seen it. Delisted, so its first appearance is handled as a reappearance.
+func (q *Queries) CreatePlaceholderItem(ctx context.Context, arg CreatePlaceholderItemParams) (Item, error) {
+	row := q.db.QueryRowContext(ctx, createPlaceholderItem, arg.TaskID, arg.Url, arg.Platform)
+	var i Item
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.Url,
+		&i.Platform,
+		&i.CreatedAt,
+		&i.Data,
+		&i.Delisted,
+		&i.InStock,
+	)
+	return i, err
+}
+
 const upsertItem = `-- name: UpsertItem :one
 INSERT INTO items (task_id, url, platform, data, in_stock)
 VALUES ($1, $2, $3, $4, $5)
