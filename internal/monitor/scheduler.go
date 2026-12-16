@@ -53,9 +53,22 @@ type Scheduler struct {
 	wg      sync.WaitGroup
 	addCh   chan Task
 
-	// lastSuccess is the unix nano time of the newest successful task run,
-	// read by the health check.
+	// lastSuccess and lastAttempt are the unix nano times of the newest
+	// successful run and of the newest finished run (success or error), read
+	// by the health check.
 	lastSuccess atomic.Int64
+	lastAttempt atomic.Int64
+}
+
+// LastAttempt returns when any task last finished a run, successful or not
+// (zero if none yet). It shows the scheduler is alive even when every store
+// is blocking it.
+func (s *Scheduler) LastAttempt() time.Time {
+	n := s.lastAttempt.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
 }
 
 // LastSuccess returns when any task last completed a run (zero if none yet).
@@ -145,7 +158,9 @@ func (s *Scheduler) newRunner(p Platform, tasks []Task) *platformRunner {
 		notFirst:    make(map[int32]bool),
 		fails:       make(map[int32]int),
 		notBefore:   make(map[int32]time.Time),
+		inFlight:    make(map[int32]bool),
 		lastSuccess: &s.lastSuccess,
+		lastAttempt: &s.lastAttempt,
 		sem:         make(chan struct{}, 1), // sized once in run() after first proxy count
 		queries:     s.queries,
 		hub:         s.hub,
@@ -163,7 +178,9 @@ type platformRunner struct {
 	notFirst    map[int32]bool      // cached: true once a task has completed at least one run
 	fails       map[int32]int       // consecutive errors per task
 	notBefore   map[int32]time.Time // a failing task does not run again before this
+	inFlight    map[int32]bool      // tasks with a run in progress; never dispatched twice
 	lastSuccess *atomic.Int64
+	lastAttempt *atomic.Int64
 	proxyCount  int64
 	ticker      *time.Ticker
 	sem         chan struct{}
@@ -260,15 +277,18 @@ func (r *platformRunner) run(ctx context.Context) {
 
 // tick finds the next eligible task and fires it in a goroutine.
 func (r *platformRunner) tick(ctx context.Context) {
-	task := r.nextEligible()
-	if task == nil {
-		return
-	}
-
+	// Take a slot before picking a task, so a full semaphore does not use up
+	// a task's turn.
 	select {
 	case r.sem <- struct{}{}:
 	default:
 		return // all slots busy
+	}
+
+	task := r.nextEligible()
+	if task == nil {
+		<-r.sem
+		return
 	}
 
 	r.wg.Add(1)
@@ -291,11 +311,12 @@ func (r *platformRunner) nextEligible() Task {
 		task := r.tasks[idx]
 		r.cursor = (idx + 1) % n
 
-		if time.Now().Before(r.notBefore[task.ID()]) {
+		if r.inFlight[task.ID()] || time.Now().Before(r.notBefore[task.ID()]) {
 			continue
 		}
 		if time.Since(r.lastRun[task.ID()]) >= minCycleTime {
 			r.lastRun[task.ID()] = time.Now()
+			r.inFlight[task.ID()] = true
 			return task
 		}
 	}
@@ -303,11 +324,9 @@ func (r *platformRunner) nextEligible() Task {
 }
 
 func (r *platformRunner) executeTask(ctx context.Context, task Task) {
-	isFirst := r.isFirstRun(task.ID())
-
 	startedAt := time.Now()
 	result, err := task.Run(ctx)
-	wait := r.recordResult(task.ID(), err)
+	wait, isFirst := r.recordResult(task.ID(), err)
 	if err != nil {
 		log.Printf("[task %d] run failed: %v (retrying in %v)", task.ID(), err, wait)
 		r.insertTaskRun(ctx, task.ID(), startedAt, "error", err.Error(), nil)
@@ -315,10 +334,6 @@ func (r *platformRunner) executeTask(ctx context.Context, task Task) {
 	}
 
 	r.insertTaskRun(ctx, task.ID(), startedAt, "completed", "", result.Meta)
-
-	if isFirst {
-		r.notFirst[task.ID()] = true
-	}
 
 	if !isFirst && len(result.Events) > 0 {
 		for _, event := range result.Events {
@@ -328,22 +343,27 @@ func (r *platformRunner) executeTask(ctx context.Context, task Task) {
 	}
 }
 
-// recordResult updates a task's error streak. After an error the task waits
-// backoffDelay before it can run again; a success clears the streak and marks
-// the scheduler healthy. Returns the wait (zero on success).
-func (r *platformRunner) recordResult(taskID int32, err error) time.Duration {
+// recordResult ends a task's run: it frees the task for dispatch and updates
+// its error streak. After an error the task waits backoffDelay before it can
+// run again; a success clears the streak. Returns the wait (zero on success)
+// and whether this was the task's first successful run.
+func (r *platformRunner) recordResult(taskID int32, err error) (time.Duration, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	delete(r.inFlight, taskID)
+	r.lastAttempt.Store(time.Now().UnixNano())
 	if err != nil {
 		r.fails[taskID]++
 		wait := backoffDelay(r.fails[taskID], err)
 		r.notBefore[taskID] = time.Now().Add(wait)
-		return wait
+		return wait, false
 	}
 	delete(r.fails, taskID)
 	delete(r.notBefore, taskID)
 	r.lastSuccess.Store(time.Now().UnixNano())
-	return 0
+	isFirst := !r.notFirst[taskID]
+	r.notFirst[taskID] = true
+	return 0, isFirst
 }
 
 func (r *platformRunner) insertTaskRun(ctx context.Context, taskID int32, startedAt time.Time, status string, errMsg string, meta *FetchMeta) {
@@ -365,10 +385,6 @@ func (r *platformRunner) insertTaskRun(ctx context.Context, taskID int32, starte
 	if err := r.queries.InsertCompletedTaskRun(ctx, params); err != nil {
 		log.Printf("[task %d] failed to insert task run: %v", taskID, err)
 	}
-}
-
-func (r *platformRunner) isFirstRun(taskID int32) bool {
-	return !r.notFirst[taskID]
 }
 
 const (

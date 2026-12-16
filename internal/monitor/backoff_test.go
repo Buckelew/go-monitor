@@ -54,7 +54,7 @@ func (s *stubTask) Run(context.Context) (*TaskResult, error) {
 }
 
 func newStubRunner(tasks ...Task) *platformRunner {
-	var last atomic.Int64
+	var last, attempt atomic.Int64
 	return &platformRunner{
 		platform:    Shopify,
 		tasks:       tasks,
@@ -62,7 +62,9 @@ func newStubRunner(tasks ...Task) *platformRunner {
 		notFirst:    make(map[int32]bool),
 		fails:       make(map[int32]int),
 		notBefore:   make(map[int32]time.Time),
+		inFlight:    make(map[int32]bool),
 		lastSuccess: &last,
+		lastAttempt: &attempt,
 	}
 }
 
@@ -76,6 +78,23 @@ func TestNextEligibleSkipsBackingOffTask(t *testing.T) {
 	}
 	if got := r.nextEligible(); got != nil {
 		t.Fatalf("nextEligible() = task %d, want nil (1 backing off, 2 ran just now)", got.ID())
+	}
+}
+
+func TestNextEligibleNeverDispatchesATaskTwice(t *testing.T) {
+	a := &stubTask{id: 1}
+	r := newStubRunner(a)
+
+	if got := r.nextEligible(); got == nil {
+		t.Fatal("want task 1")
+	}
+	r.lastRun[1] = time.Time{} // its cycle time has passed, but the run is still going
+	if got := r.nextEligible(); got != nil {
+		t.Fatal("task 1 dispatched while its run is in flight")
+	}
+	r.recordResult(1, nil)
+	if got := r.nextEligible(); got == nil {
+		t.Fatal("task 1 not dispatched after its run finished")
 	}
 }
 
@@ -94,14 +113,19 @@ func TestFailureCountAndReset(t *testing.T) {
 		t.Fatalf("notBefore in %v, want ~8s", wait)
 	}
 
-	r.recordResult(task.ID(), nil)
+	if _, first := r.recordResult(task.ID(), nil); !first {
+		t.Fatal("first success not reported as first")
+	}
+	if _, first := r.recordResult(task.ID(), nil); first {
+		t.Fatal("second success reported as first")
+	}
 	if _, ok := r.fails[7]; ok {
 		t.Fatal("fails not cleared after success")
 	}
 	if _, ok := r.notBefore[7]; ok {
 		t.Fatal("notBefore not cleared after success")
 	}
-	if r.lastSuccess.Load() == 0 {
-		t.Fatal("lastSuccess not set")
+	if r.lastSuccess.Load() == 0 || r.lastAttempt.Load() == 0 {
+		t.Fatal("lastSuccess or lastAttempt not set")
 	}
 }

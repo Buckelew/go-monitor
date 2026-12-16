@@ -56,7 +56,9 @@ func New(rotator *ProxyRotator) (*Client, error) {
 			IdleConnTimeout:     90 * time.Second,
 		},
 	}
-	c.setPlainProxy(proxy)
+	if err := c.setPlainProxy(proxy); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -68,17 +70,22 @@ func (c *Client) Plain() *http.Client {
 	return c.plain
 }
 
-func (c *Client) setPlainProxy(proxy string) {
-	if proxy == "" {
-		c.proxyURL.Store(nil)
-		return
-	}
-	u, err := url.Parse(proxy)
-	if err != nil {
-		c.proxyURL.Store(nil)
-		return
+// setPlainProxy points the plain client at proxy ("" = direct) and drops its
+// idle connections, so tunnels to the old proxy do not linger. A proxy that
+// does not parse is an error, never a silent switch to direct.
+func (c *Client) setPlainProxy(proxy string) error {
+	var u *url.URL
+	if proxy != "" {
+		var err error
+		if u, err = url.Parse(proxy); err != nil {
+			return fmt.Errorf("invalid proxy URL: %w", err)
+		}
 	}
 	c.proxyURL.Store(u)
+	if t, ok := c.plain.Transport.(*http.Transport); ok {
+		t.CloseIdleConnections()
+	}
+	return nil
 }
 
 // RotateProxy switches to the next proxy. If the proxy hasn't changed,
@@ -98,10 +105,12 @@ func (c *Client) RotateProxy() error {
 	if err != nil {
 		return err
 	}
+	if err := c.setPlainProxy(proxy); err != nil {
+		return err
+	}
 	c.inner.CloseIdleConnections()
 	c.inner = inner
 	c.currentProxy = proxy
-	c.setPlainProxy(proxy)
 	return nil
 }
 
@@ -115,20 +124,28 @@ func (c *Client) CurrentProxyRaw() string {
 }
 
 // SetRotator swaps the proxy rotator and immediately sets the first proxy.
+// A nil rotator switches the client to direct connections.
 func (c *Client) SetRotator(rotator *ProxyRotator) {
 	c.rotator = rotator
+	proxy := ""
 	if rotator != nil {
-		if proxy := rotator.Next(); proxy != "" {
-			inner, err := newInner(proxy)
-			if err != nil {
-				return
-			}
-			c.inner.CloseIdleConnections()
-			c.inner = inner
-			c.currentProxy = proxy
-			c.setPlainProxy(proxy)
+		if proxy = rotator.Next(); proxy == "" {
+			return
 		}
 	}
+	if proxy == c.currentProxy {
+		return
+	}
+	inner, err := newInner(proxy)
+	if err != nil {
+		return
+	}
+	if err := c.setPlainProxy(proxy); err != nil {
+		return
+	}
+	c.inner.CloseIdleConnections()
+	c.inner = inner
+	c.currentProxy = proxy
 }
 
 // Inner returns the underlying tls-client for direct use.

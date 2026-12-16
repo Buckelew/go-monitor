@@ -27,6 +27,13 @@ import (
 // run before /healthz reports unhealthy.
 const healthStaleAfter = 5 * time.Minute
 
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return "never"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 func Run(cfg *config.Config) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -88,20 +95,23 @@ func Run(cfg *config.Config) {
 	// Scheduler
 	scheduler := monitor.NewScheduler(queries, eventHub)
 
-	// Health check on the pprof port (127.0.0.1:6060 on the host). Fails when no
-	// task has completed a run for healthStaleAfter; deploy/watchdog.sh polls it.
+	// Health check on the pprof port (127.0.0.1:6060 on the host), polled by
+	// deploy/watchdog.sh. It fails only when no task has finished a run, success
+	// or error, for healthStaleAfter: the scheduler is stuck or dead. Stores
+	// blocking every request do not make it fail, so the watchdog does not
+	// restart the app over a block it cannot fix.
 	startedAt := time.Now()
 	http.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		last := scheduler.LastSuccess()
-		if last.IsZero() && time.Since(startedAt) < healthStaleAfter {
+		attempt, success := scheduler.LastAttempt(), scheduler.LastSuccess()
+		if attempt.IsZero() && time.Since(startedAt) < healthStaleAfter {
 			fmt.Fprintln(w, "starting")
 			return
 		}
-		if time.Since(last) > healthStaleAfter {
-			http.Error(w, fmt.Sprintf("no successful task run since %s", last.Format(time.RFC3339)), http.StatusServiceUnavailable)
+		if time.Since(attempt) > healthStaleAfter {
+			http.Error(w, "no task has finished a run since "+formatTime(attempt), http.StatusServiceUnavailable)
 			return
 		}
-		fmt.Fprintf(w, "ok, last run %s\n", last.Format(time.RFC3339))
+		fmt.Fprintf(w, "ok, last run %s, last success %s\n", formatTime(attempt), formatTime(success))
 	})
 
 	buildTask := func(ctx context.Context, q *database.Queries, t database.Task) (monitor.Task, error) {
