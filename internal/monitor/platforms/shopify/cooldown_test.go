@@ -80,7 +80,7 @@ func TestRetryBudgetPerRun(t *testing.T) {
 	for _, p := range ps {
 		total += int(p.hits.Load())
 	}
-	assert.Equal(t, 1+maxRetriesPerRun, total, "one try plus the retry budget, no more")
+	assert.Equal(t, 1+monitor.MaxRetriesPerRun, total, "one try plus the retry budget, no more")
 }
 
 func TestAllProxiesCoolingSendsNothing(t *testing.T) {

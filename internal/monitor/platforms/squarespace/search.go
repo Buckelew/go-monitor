@@ -2,11 +2,9 @@ package squarespace
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"time"
 
-	"net/http"
 	"strings"
 
 	"github.com/buckelew/go-monitor/internal/httpclient"
@@ -32,24 +30,15 @@ func (s *SearchSquarespace) FetchProducts(ctx context.Context) (*monitor.FetchRe
 	var lastProxy string
 	offset := 0
 
+	budget := monitor.NewRetryBudget()
+
 	for {
-		if err := s.client.RotateProxy(); err != nil {
-			return nil, fmt.Errorf("failed to rotate proxy: %w", err)
+		resp, _, elapsed, err := monitor.FetchWithCooldown(ctx, s.client, monitor.Squarespace, productsURL(s.baseURL, offset), s.URL, 0, budget)
+		totalDuration += elapsed
+		if err != nil {
+			return nil, err
 		}
 		lastProxy = s.client.CurrentProxyRaw()
-
-		url := productsURL(s.baseURL, offset)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-
-		start := time.Now()
-		resp, err := s.client.Plain().Do(req)
-		totalDuration += time.Since(start)
-		if err != nil {
-			return nil, err
-		}
 
 		if resp.StatusCode != 200 {
 			proxyIP, _, _ := strings.Cut(s.client.CurrentProxyRaw(), ":")
