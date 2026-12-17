@@ -110,12 +110,14 @@
                 <div class="form-group">
                     <label class="form-label">Mode</label>
                     <div class="mode-selector">
-                        <label class="mode-option">
-                            <input type="radio" name="mode" value="all" checked>
+                        <!-- All Events is off for now: stores whose inventory sync flips
+                             stock for a few seconds made it send fake restock alerts. -->
+                        <label class="mode-option" style="display:none">
+                            <input type="radio" name="mode" value="all">
                             <span class="mode-option-label">All Events</span>
                         </label>
                         <label class="mode-option">
-                            <input type="radio" name="mode" value="new">
+                            <input type="radio" name="mode" value="new" checked>
                             <span class="mode-option-label">New Only</span>
                         </label>
                         <label class="mode-option" style="display:none">
@@ -123,7 +125,7 @@
                             <span class="mode-option-label">Restock</span>
                         </label>
                     </div>
-                    <p class="form-hint">All Events: new products, restocks, and delistings</p>
+                    <p class="form-hint">New Only: new products in this store</p>
                 </div>
             </div>
             <div class="modal-footer">
@@ -199,15 +201,15 @@ function setModeOptions(platform) {
     } else {
         opts.forEach(o => {
             const radio = o.querySelector('input');
-            if (radio.value === 'restock') {
+            if (radio.value === 'new') {
+                radio.checked = true;
+                o.style.display = '';
+            } else {
                 radio.checked = false;
                 o.style.display = 'none';
-            } else {
-                o.style.display = '';
             }
-            if (radio.value === 'all') radio.checked = true;
         });
-        if (hint) hint.textContent = 'All Events: new products, restocks, and delistings';
+        if (hint) hint.textContent = 'New Only: new products in this store';
     }
 }
 document.addEventListener('click', function(e) {

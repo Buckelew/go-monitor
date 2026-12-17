@@ -112,12 +112,20 @@ func parseItems(r io.Reader, baseURL string) ([]monitor.Item, error) {
 				return nil, err
 			}
 
+			updated := p.UpdatedAt
+			for _, v := range p.Variants {
+				if v.UpdatedAt.After(updated) {
+					updated = v.UpdatedAt
+				}
+			}
+
 			items = append(items, monitor.Item{
-				URL:      monitor.ItemURL(monitor.Shopify, baseURL, p.Handle),
-				Title:    p.Title,
-				InStock:  inStock,
-				ImageURL: imageURL,
-				Data:     data,
+				URL:       monitor.ItemURL(monitor.Shopify, baseURL, p.Handle),
+				Title:     p.Title,
+				InStock:   inStock,
+				ImageURL:  imageURL,
+				Data:      data,
+				UpdatedAt: updated,
 			})
 		}
 

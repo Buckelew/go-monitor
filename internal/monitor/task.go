@@ -50,6 +50,12 @@ type Item struct {
 	// ProxyIP is the proxy's host only, never its login.
 	Page    int
 	ProxyIP string
+	// When the response was received, the store's newest updated_at for the
+	// product or its variants, and the page's cache header. Used to tell a
+	// stale copy of the feed from a real change in the store.
+	FetchedAt time.Time
+	UpdatedAt time.Time
+	Cache     string
 }
 
 type EventType string

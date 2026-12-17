@@ -44,7 +44,8 @@ func (s *SearchShopify) FetchProducts(ctx context.Context) (*monitor.FetchResult
 
 		start := time.Now()
 		resp, err := s.client.Plain().Do(req)
-		totalDuration += time.Since(start)
+		fetchedAt := time.Now()
+		totalDuration += fetchedAt.Sub(start)
 		if err != nil {
 			return nil, err
 		}
@@ -73,9 +74,12 @@ func (s *SearchShopify) FetchProducts(ctx context.Context) (*monitor.FetchResult
 		totalBodySize += cr.N
 
 		proxyIP, _, _ := strings.Cut(s.client.CurrentProxyRaw(), ":")
+		pageCache := cacheStatus(resp)
 		for i := range items {
 			items[i].Page = page
 			items[i].ProxyIP = proxyIP
+			items[i].FetchedAt = fetchedAt
+			items[i].Cache = pageCache
 		}
 		allItems = append(allItems, items...)
 

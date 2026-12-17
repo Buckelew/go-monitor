@@ -116,8 +116,9 @@ func TestProductRestockSubscription(t *testing.T) {
 	var soldOut struct {
 		Variants []struct{ Available bool } `json:"variants"`
 		Seen     struct {
-			At   string `json:"at"`
-			Page int    `json:"page"`
+			At        string `json:"at"`
+			FetchedAt string `json:"fetched_at"`
+			Page      int    `json:"page"`
 		} `json:"_seen"`
 	}
 	require.NoError(t, json.Unmarshal(newState, &soldOut))
@@ -125,6 +126,7 @@ func TestProductRestockSubscription(t *testing.T) {
 	assert.False(t, soldOut.Variants[0].Available, "latest event is the sellout")
 	assert.Equal(t, 1, soldOut.Seen.Page)
 	assert.NotEmpty(t, soldOut.Seen.At)
+	assert.NotEmpty(t, soldOut.Seen.FetchedAt)
 	set(in("p1"), in("p2"))
 	assert.Equal(t, []string{"c-p2 restock"}, runAndRoute(t, task, q, storeTask.ID))
 

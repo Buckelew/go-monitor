@@ -214,11 +214,21 @@ func withSource(item Item) json.RawMessage {
 	if err := json.Unmarshal(item.Data, &data); err != nil || data == nil {
 		data = map[string]any{}
 	}
-	data["_seen"] = map[string]any{
+	seen := map[string]any{
 		"at":       time.Now().UTC().Format(time.RFC3339Nano),
 		"page":     item.Page,
 		"proxy_ip": item.ProxyIP,
 	}
+	if !item.FetchedAt.IsZero() {
+		seen["fetched_at"] = item.FetchedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !item.UpdatedAt.IsZero() {
+		seen["updated_at"] = item.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	if item.Cache != "" {
+		seen["cache"] = item.Cache
+	}
+	data["_seen"] = seen
 	out, err := json.Marshal(data)
 	if err != nil {
 		return item.Data
