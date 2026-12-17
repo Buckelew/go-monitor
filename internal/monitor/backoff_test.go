@@ -61,7 +61,6 @@ func newStubRunner(tasks ...Task) *platformRunner {
 		lastRun:     make(map[int32]time.Time),
 		notFirst:    make(map[int32]bool),
 		fails:       make(map[int32]int),
-		interval:    make(map[int32]time.Duration),
 		notBefore:   make(map[int32]time.Time),
 		inFlight:    make(map[int32]bool),
 		lastSuccess: &last,
@@ -99,68 +98,8 @@ func TestNextEligibleNeverDispatchesATaskTwice(t *testing.T) {
 	}
 }
 
-func TestNextInterval(t *testing.T) {
-	limited := &StatusError{Code: 429}
-	tests := []struct {
-		name    string
-		current time.Duration
-		err     error
-		want    time.Duration
-	}{
-		{"starts at 3s", 0, nil, time.Duration(float64(pollStart) * pollSpeedUp)},
-		{"success speeds up 3%", 10 * time.Second, nil, 9700 * time.Millisecond},
-		{"never faster than 1s", 1010 * time.Millisecond, nil, time.Second},
-		{"429 halves the pace", 3 * time.Second, limited, 6 * time.Second},
-		{"never slower than 60s", 40 * time.Second, limited, time.Minute},
-		{"other errors leave it alone", 5 * time.Second, &StatusError{Code: 404}, 5 * time.Second},
-		{"network errors leave it alone", 5 * time.Second, errors.New("reset"), 5 * time.Second},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := nextInterval(tt.current, tt.err); got != tt.want {
-				t.Errorf("nextInterval(%v) = %v, want %v", tt.current, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRateLimitSlowsPaceWithoutBackoff(t *testing.T) {
-	r := newStubRunner(&stubTask{id: 3})
-	for i := 0; i < 3; i++ {
-		r.recordResult(3, &StatusError{Code: 429})
-	}
-	if r.interval[3] != 24*time.Second {
-		t.Fatalf("interval = %v, want 24s after three 429s from 3s", r.interval[3])
-	}
-	if r.fails[3] != 0 || !r.notBefore[3].IsZero() {
-		t.Fatal("a 429 must not start the error backoff")
-	}
-	// Due only after its interval has passed since the last dispatch.
-	r.lastRun[3] = time.Now().Add(-10 * time.Second)
-	if r.nextEligible() != nil {
-		t.Fatal("dispatched before its 24s interval")
-	}
-	r.lastRun[3] = time.Now().Add(-25 * time.Second)
-	if r.nextEligible() == nil {
-		t.Fatal("not dispatched after its interval")
-	}
-}
-
-func TestPaceRecoversAfterRateLimit(t *testing.T) {
-	r := newStubRunner(&stubTask{id: 4})
-	r.recordResult(4, &StatusError{Code: 429}) // 6s
-	n := 0
-	for r.interval[4] > pollStart {
-		r.recordResult(4, nil)
-		n++
-	}
-	if n > 30 {
-		t.Fatalf("took %d successes to recover from one 429, want about 23", n)
-	}
-}
-
 func TestFailureCountAndReset(t *testing.T) {
-	task := &stubTask{id: 7, err: errors.New("connection reset")}
+	task := &stubTask{id: 7, err: &StatusError{Code: 429}}
 	r := newStubRunner(task)
 
 	// insertTaskRun needs a database; exercise the bookkeeping directly.
