@@ -51,14 +51,14 @@ type Item struct {
 	// Where this copy of the item came from, recorded on stock-change events
 	// so a restock alert can be checked later. Page is 0 when not paginated;
 	// ProxyIP is the proxy's host only, never its login.
-	Page    int
-	ProxyIP string
+	Page    int    `json:"-"`
+	ProxyIP string `json:"-"`
 	// When the response was received, the store's newest updated_at for the
 	// product or its variants, and the page's cache header. Used to tell a
 	// stale copy of the feed from a real change in the store.
-	FetchedAt time.Time
-	UpdatedAt time.Time
-	Cache     string
+	FetchedAt time.Time `json:"-"`
+	UpdatedAt time.Time `json:"-"`
+	Cache     string    `json:"-"`
 }
 
 type EventType string

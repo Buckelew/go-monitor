@@ -23,3 +23,6 @@ SELECT * FROM task_subscriptions WHERE channel_id = $1;
 
 -- name: GetSubscriptionsByGuildIDs :many
 SELECT * FROM task_subscriptions WHERE guild_id = ANY($1::text[]);
+
+-- name: GetSubscriptionByID :one
+SELECT * FROM task_subscriptions WHERE id = $1;

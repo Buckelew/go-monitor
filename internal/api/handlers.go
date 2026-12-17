@@ -261,6 +261,16 @@ func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	sub, err := s.queries.GetSubscriptionByID(r.Context(), int32(id))
+	if err != nil {
+		http.Error(w, "subscription not found", http.StatusNotFound)
+		return
+	}
+	if !s.canSeeGuild(r.Context(), sub.GuildID.String) {
+		http.Error(w, "you do not manage that server", http.StatusForbidden)
+		return
+	}
+
 	if err := s.queries.DeleteSubscription(r.Context(), int32(id)); err != nil {
 		http.Error(w, "failed to delete subscription", http.StatusInternalServerError)
 		return
@@ -351,4 +361,22 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+// canSeeGuild reports whether the signed-in user may see or change
+// subscriptions in guildID: an admin always, anyone else only for a server
+// registered to them.
+func (s *Server) canSeeGuild(ctx context.Context, guildID string) bool {
+	user, ok := userFromContext(ctx)
+	if !ok {
+		return false
+	}
+	if user.Role == "admin" {
+		return true
+	}
+	if guildID == "" {
+		return false
+	}
+	_, err := s.queries.GetUserServerByGuildID(ctx, database.GetUserServerByGuildIDParams{DiscordUserID: user.ID, GuildID: guildID})
+	return err == nil
 }

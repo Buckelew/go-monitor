@@ -91,6 +91,25 @@ func (q *Queries) DeleteSubscription(ctx context.Context, id int32) error {
 	return err
 }
 
+const getSubscriptionByID = `-- name: GetSubscriptionByID :one
+SELECT id, task_id, channel_id, mode, item_id, created_at, guild_id FROM task_subscriptions WHERE id = $1
+`
+
+func (q *Queries) GetSubscriptionByID(ctx context.Context, id int32) (TaskSubscription, error) {
+	row := q.db.QueryRowContext(ctx, getSubscriptionByID, id)
+	var i TaskSubscription
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.ChannelID,
+		&i.Mode,
+		&i.ItemID,
+		&i.CreatedAt,
+		&i.GuildID,
+	)
+	return i, err
+}
+
 const getSubscriptionsByChannel = `-- name: GetSubscriptionsByChannel :many
 SELECT id, task_id, channel_id, mode, item_id, created_at, guild_id FROM task_subscriptions WHERE channel_id = $1
 `

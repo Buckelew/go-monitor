@@ -190,6 +190,10 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		http.Error(w, "all fields are required", http.StatusBadRequest)
 		return
 	}
+	if !s.canManageGuild(r.Context(), guildID) {
+		http.Error(w, "you do not manage that server", http.StatusForbidden)
+		return
+	}
 
 	// Detect platform to determine task type and normalise the input.
 	platform, err := monitor.DetectPlatform(input)
@@ -340,12 +344,40 @@ func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	sub, err := s.queries.GetSubscriptionByID(r.Context(), int32(id))
+	if err != nil {
+		http.Error(w, "subscription not found", http.StatusNotFound)
+		return
+	}
+	if !s.canManageGuild(r.Context(), sub.GuildID.String) {
+		http.Error(w, "you do not manage that server", http.StatusForbidden)
+		return
+	}
+
 	if err := s.queries.DeleteSubscription(r.Context(), int32(id)); err != nil {
 		http.Error(w, "failed to delete", http.StatusInternalServerError)
 		return
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// canManageGuild reports whether the signed-in user may change subscriptions
+// in guildID: an admin always, anyone else only for a server registered to
+// them (one they manage that the bot is in).
+func (s *Server) canManageGuild(ctx context.Context, guildID string) bool {
+	user, ok := userFromContext(ctx)
+	if !ok {
+		return false
+	}
+	if user.Role == "admin" {
+		return true
+	}
+	if guildID == "" {
+		return false
+	}
+	_, err := s.queries.GetUserServerByGuildID(ctx, database.GetUserServerByGuildIDParams{DiscordUserID: user.ID, GuildID: guildID})
+	return err == nil
 }
 
 // syncUserServers fetches the user's Discord guilds and auto-registers

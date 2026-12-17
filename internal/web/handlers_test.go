@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -39,14 +40,75 @@ func newTxServer(t *testing.T) (*Server, *sql.Tx) {
 	return &Server{queries: database.New(tx)}, tx
 }
 
+var testAdmin = database.DiscordUser{ID: 1, Username: "admin", Role: "admin"}
+
 func postSubscription(t *testing.T, s *Server, productURL, channel string) *httptest.ResponseRecorder {
+	return postSubscriptionAs(t, s, testAdmin, "guild", productURL, channel)
+}
+
+func postSubscriptionAs(t *testing.T, s *Server, user database.DiscordUser, guild, productURL, channel string) *httptest.ResponseRecorder {
 	t.Helper()
-	form := url.Values{"url": {productURL}, "channel_id": {channel}, "guild_id": {"guild"}, "mode": {"restock"}}
+	form := url.Values{"url": {productURL}, "channel_id": {channel}, "guild_id": {guild}, "mode": {"restock"}}
 	req := httptest.NewRequest(http.MethodPost, "/dashboard/subscriptions", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req = req.WithContext(context.WithValue(req.Context(), userContextKey, user))
 	rec := httptest.NewRecorder()
 	s.handleCreateSubscription(rec, req)
 	return rec
+}
+
+// newMember inserts a non-admin user who manages only guild.
+func newMember(t *testing.T, tx *sql.Tx, guild string) database.DiscordUser {
+	t.Helper()
+	var id int32
+	if err := tx.QueryRow(`INSERT INTO discord_users (discord_user_id, username, role)
+		VALUES ('member-' || $1, 'member', 'user') RETURNING id`, guild).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO user_servers (discord_user_id, guild_id, guild_name) VALUES ($1, $2, 'theirs')`, id, guild); err != nil {
+		t.Fatal(err)
+	}
+	return database.DiscordUser{ID: id, Username: "member", Role: "user"}
+}
+
+func TestMemberCanAddOnlyToTheirOwnServer(t *testing.T) {
+	s, tx := newTxServer(t)
+	member := newMember(t, tx, "their-guild")
+
+	rec := postSubscriptionAs(t, s, member, "someone-elses-guild", "https://ownertest.myshopify.com/products/tee", "web-other")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status %d, want 403 for a server the user does not manage", rec.Code)
+	}
+	rec = postSubscriptionAs(t, s, member, "their-guild", "https://ownertest.myshopify.com/products/tee", "web-own")
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status %d: %s; a member must be able to add to their own server", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMemberCannotDeleteOthersSubscriptions(t *testing.T) {
+	s, tx := newTxServer(t)
+	member := newMember(t, tx, "their-guild")
+	var taskID, otherSub, ownSub int32
+	if err := tx.QueryRow(`INSERT INTO tasks (platform, task_type, url, delay, enabled) VALUES ('shopify','search','https://deltest.myshopify.com',0,true) RETURNING id`).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	tx.QueryRow(`INSERT INTO task_subscriptions (task_id, channel_id, mode, guild_id) VALUES ($1,'web-del-a','new','someone-elses-guild') RETURNING id`, taskID).Scan(&otherSub)
+	tx.QueryRow(`INSERT INTO task_subscriptions (task_id, channel_id, mode, guild_id) VALUES ($1,'web-del-b','new','their-guild') RETURNING id`, taskID).Scan(&ownSub)
+
+	del := func(id int32) int {
+		req := httptest.NewRequest(http.MethodDelete, "/dashboard/subscriptions/x", nil)
+		req.SetPathValue("id", fmt.Sprint(id))
+		req = req.WithContext(context.WithValue(req.Context(), userContextKey, member))
+		rec := httptest.NewRecorder()
+		s.handleDeleteSubscription(rec, req)
+		return rec.Code
+	}
+	if code := del(otherSub); code != http.StatusForbidden {
+		t.Fatalf("deleting another server's subscription: status %d, want 403", code)
+	}
+	if code := del(ownSub); code != http.StatusOK {
+		t.Fatalf("deleting own subscription: status %d, want 200", code)
+	}
 }
 
 type itemRow struct {

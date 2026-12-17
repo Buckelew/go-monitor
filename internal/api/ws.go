@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -64,6 +65,10 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				continue
 			}
+			// Send a user only events for tasks subscribed in their own servers.
+			if !s.eventVisible(r.Context(), evt.TaskID) {
+				continue
+			}
 			msg := wsEvent{
 				TaskID:    evt.TaskID,
 				EventType: itemEvent.Type,
@@ -83,4 +88,23 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// eventVisible reports whether the signed-in user may see an event from
+// taskID: an admin always, anyone else only if the task has a subscription in
+// one of their servers.
+func (s *Server) eventVisible(ctx context.Context, taskID int32) bool {
+	if user, ok := userFromContext(ctx); ok && user.Role == "admin" {
+		return true
+	}
+	subs, err := s.queries.GetSubscriptionsByTask(ctx, taskID)
+	if err != nil {
+		return false
+	}
+	for _, sub := range subs {
+		if s.canSeeGuild(ctx, sub.GuildID.String) {
+			return true
+		}
+	}
+	return false
 }
