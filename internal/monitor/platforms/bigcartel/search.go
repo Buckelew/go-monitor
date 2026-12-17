@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"net/http"
+	"strings"
 
 	"github.com/buckelew/go-monitor/internal/httpclient"
 	"github.com/buckelew/go-monitor/internal/monitor"
@@ -51,7 +52,8 @@ func (s *SearchBigCartel) FetchProducts(ctx context.Context) (*monitor.FetchResu
 		return nil, monitor.ErrPasswordPage
 	}
 	if resp.StatusCode != 200 {
-		return nil, &monitor.StatusError{Code: resp.StatusCode, URL: s.URL}
+		proxyIP, _, _ := strings.Cut(s.client.CurrentProxyRaw(), ":")
+		return nil, monitor.NewStatusError(resp, s.URL, 0, proxyIP)
 	}
 
 	cr := &monitor.CountingReader{R: resp.Body}

@@ -59,7 +59,8 @@ func (s *SearchShopify) FetchProducts(ctx context.Context) (*monitor.FetchResult
 		}
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
-			return nil, &monitor.StatusError{Code: resp.StatusCode, URL: s.URL}
+			proxyIP, _, _ := strings.Cut(s.client.CurrentProxyRaw(), ":")
+			return nil, monitor.NewStatusError(resp, s.URL, page, proxyIP)
 		}
 
 		// Stream-parse directly from the response body instead of io.ReadAll,

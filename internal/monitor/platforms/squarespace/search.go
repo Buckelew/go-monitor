@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"net/http"
+	"strings"
 
 	"github.com/buckelew/go-monitor/internal/httpclient"
 	"github.com/buckelew/go-monitor/internal/monitor"
@@ -51,8 +52,10 @@ func (s *SearchSquarespace) FetchProducts(ctx context.Context) (*monitor.FetchRe
 		}
 
 		if resp.StatusCode != 200 {
+			proxyIP, _, _ := strings.Cut(s.client.CurrentProxyRaw(), ":")
+			statusErr := monitor.NewStatusError(resp, s.URL, 0, proxyIP)
 			resp.Body.Close()
-			return nil, &monitor.StatusError{Code: resp.StatusCode, URL: s.URL}
+			return nil, statusErr
 		}
 
 		// Stream-parse items and pagination in a single pass, avoiding

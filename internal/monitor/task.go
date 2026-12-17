@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/text/unicode/norm"
@@ -77,10 +80,53 @@ var ErrPasswordPage = errors.New("password page")
 type StatusError struct {
 	Code int
 	URL  string
+
+	// What the response looked like, saved in the error message for later
+	// analysis of rate limits: which page, through which proxy, the store's
+	// Retry-After (zero if none) and the start of the body.
+	Page       int
+	ProxyIP    string
+	RetryAfter time.Duration
+	Body       string
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("unexpected status %d from %s", e.Code, e.URL)
+	msg := fmt.Sprintf("unexpected status %d from %s", e.Code, e.URL)
+	var details []string
+	if e.Page > 0 {
+		details = append(details, fmt.Sprintf("page %d", e.Page))
+	}
+	if e.ProxyIP != "" {
+		details = append(details, "via "+e.ProxyIP)
+	}
+	if e.RetryAfter > 0 {
+		details = append(details, "retry-after "+e.RetryAfter.String())
+	}
+	if e.Body != "" {
+		details = append(details, "body: "+e.Body)
+	}
+	if len(details) > 0 {
+		msg += " (" + strings.Join(details, ", ") + ")"
+	}
+	return msg
+}
+
+// NewStatusError describes a non-200 response. It reads the Retry-After
+// header (seconds or an HTTP date) and up to 120 bytes of the body.
+func NewStatusError(resp *http.Response, storeURL string, page int, proxyIP string) *StatusError {
+	e := &StatusError{Code: resp.StatusCode, URL: storeURL, Page: page, ProxyIP: proxyIP}
+	if v := strings.TrimSpace(resp.Header.Get("Retry-After")); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+			e.RetryAfter = time.Duration(secs) * time.Second
+		} else if at, err := http.ParseTime(v); err == nil {
+			if d := time.Until(at); d > 0 {
+				e.RetryAfter = d.Round(time.Second)
+			}
+		}
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 120))
+	e.Body = strings.Join(strings.Fields(string(b)), " ")
+	return e
 }
 
 type ItemEvent struct {

@@ -27,6 +27,9 @@ func TestBackoffDelay(t *testing.T) {
 		{"404 caps at 1 hour", 15, gone, time.Hour},
 		{"huge counts do not overflow", 1000, gone, time.Hour},
 		{"zero is treated as one", 0, generic, 2 * time.Second},
+		{"Retry-After is obeyed", 1, &StatusError{Code: 429, RetryAfter: 30 * time.Second}, 30 * time.Second},
+		{"Retry-After wins over doubling", 6, &StatusError{Code: 429, RetryAfter: 5 * time.Second}, 5 * time.Second},
+		{"Retry-After capped at 10 minutes", 1, &StatusError{Code: 429, RetryAfter: 2 * time.Hour}, 10 * time.Minute},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

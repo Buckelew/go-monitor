@@ -19,9 +19,10 @@ const (
 	minCycleTime     = 1 * time.Second        // no task runs more often than this
 	proxyRefreshFreq = 30 * time.Second       // how often to re-query proxy count
 
-	backoffBase     = 2 * time.Second // wait after the first error in a row
-	backoffCap      = 2 * time.Minute // most a failing task waits between runs
-	deadPageBackoff = time.Hour       // most a 404/410 page waits between rechecks
+	backoffBase     = 2 * time.Second  // wait after the first error in a row
+	backoffCap      = 2 * time.Minute  // most a failing task waits between runs
+	deadPageBackoff = time.Hour        // most a 404/410 page waits between rechecks
+	maxRetryAfter   = 10 * time.Minute // most a store's Retry-After can pause a task
 )
 
 // backoffDelay is how long a task waits after its fails-th error in a row:
@@ -29,6 +30,13 @@ const (
 func backoffDelay(fails int, err error) time.Duration {
 	limit := backoffCap
 	var se *StatusError
+	// The store said how long to wait: do exactly that (within reason).
+	if errors.As(err, &se) && se.RetryAfter > 0 {
+		if se.RetryAfter > maxRetryAfter {
+			return maxRetryAfter
+		}
+		return se.RetryAfter
+	}
 	if errors.As(err, &se) && (se.Code == 404 || se.Code == 410) {
 		limit = deadPageBackoff
 	}
