@@ -82,9 +82,16 @@ func probeURL(ctx context.Context, rawURL string) (Platform, error) {
 		return platform, nil
 	}
 
-	// Try Squarespace: GET /?format=json
-	if platform, ok := probeSquarespace(ctx, client, base); ok {
-		return platform, nil
+	// Try Squarespace: the page given (a store is often under a path such as
+	// /shop), then the home page.
+	pages := []string{base + "/"}
+	if path := strings.TrimRight(u.Path, "/"); path != "" {
+		pages = []string{base + path, base + "/"}
+	}
+	for _, page := range pages {
+		if platform, ok := probeSquarespace(ctx, client, page); ok {
+			return platform, nil
+		}
 	}
 
 	return "", fmt.Errorf("could not detect platform for %q", rawURL)
@@ -123,8 +130,8 @@ func probeShopify(ctx context.Context, client *http.Client, base string) (Platfo
 	return "", false
 }
 
-func probeSquarespace(ctx context.Context, client *http.Client, base string) (Platform, bool) {
-	req, err := http.NewRequestWithContext(ctx, "GET", base+"/?format=json-pretty", nil)
+func probeSquarespace(ctx context.Context, client *http.Client, pageURL string) (Platform, bool) {
+	req, err := http.NewRequestWithContext(ctx, "GET", pageURL+"?format=json-pretty", nil)
 	if err != nil {
 		return "", false
 	}
@@ -138,21 +145,26 @@ func probeSquarespace(ctx context.Context, client *http.Client, base string) (Pl
 		return "", false
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
-	if err != nil {
+	// Squarespace JSON has a top-level "website" or "collection" key, often
+	// after a large "mainContent" string. Walk the top-level keys and skip
+	// values without parsing them, so a big page does not cut the JSON short.
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return "", false
 	}
-
-	var result map[string]json.RawMessage
-	if err := json.Unmarshal(body, &result); err != nil {
-		return "", false
-	}
-	// Squarespace JSON responses contain "website" or "collection" keys
-	if _, ok := result["website"]; ok {
-		return Squarespace, true
-	}
-	if _, ok := result["collection"]; ok {
-		return Squarespace, true
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		key, _ := t.(string)
+		if key == "website" || key == "collection" {
+			return Squarespace, true
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return "", false
+		}
 	}
 	return "", false
 }
