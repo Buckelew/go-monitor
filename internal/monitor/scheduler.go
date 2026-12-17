@@ -19,10 +19,48 @@ const (
 	minCycleTime     = 1 * time.Second        // no task runs more often than this
 	proxyRefreshFreq = 30 * time.Second       // how often to re-query proxy count
 
+	// Each task finds its own pace: it starts at pollStart, checks a little
+	// faster after every success, and halves its pace when the store answers
+	// 429 (rate limited). This settles near the fastest pace each store
+	// allows, with about 4% of checks rate limited.
+	pollStart   = 3 * time.Second
+	pollMax     = time.Minute
+	pollSpeedUp = 0.97 // interval multiplier after a success
+	pollSlowDn  = 2.0  // interval multiplier after a 429
+
 	backoffBase     = 2 * time.Second // wait after the first error in a row
 	backoffCap      = 2 * time.Minute // most a failing task waits between runs
 	deadPageBackoff = time.Hour       // most a 404/410 page waits between rechecks
 )
+
+// isRateLimited reports whether err is the store answering 429.
+func isRateLimited(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Code == 429
+}
+
+// nextInterval is a task's check interval after a run: slower after a 429,
+// a little faster after a success, kept between minCycleTime and pollMax.
+// Other errors leave it unchanged (they use backoffDelay instead).
+func nextInterval(current time.Duration, err error) time.Duration {
+	if current <= 0 {
+		current = pollStart
+	}
+	next := current
+	switch {
+	case err == nil:
+		next = time.Duration(float64(current) * pollSpeedUp)
+	case isRateLimited(err):
+		next = time.Duration(float64(current) * pollSlowDn)
+	}
+	if next < minCycleTime {
+		next = minCycleTime
+	}
+	if next > pollMax {
+		next = pollMax
+	}
+	return next
+}
 
 // backoffDelay is how long a task waits after its fails-th error in a row:
 // doubling from 2s, capped at 2 minutes, or 1 hour for a page that is gone.
@@ -157,6 +195,7 @@ func (s *Scheduler) newRunner(p Platform, tasks []Task) *platformRunner {
 		lastRun:     make(map[int32]time.Time),
 		notFirst:    make(map[int32]bool),
 		fails:       make(map[int32]int),
+		interval:    make(map[int32]time.Duration),
 		notBefore:   make(map[int32]time.Time),
 		inFlight:    make(map[int32]bool),
 		lastSuccess: &s.lastSuccess,
@@ -175,10 +214,11 @@ type platformRunner struct {
 	tasks       []Task
 	cursor      int
 	lastRun     map[int32]time.Time
-	notFirst    map[int32]bool      // cached: true once a task has completed at least one run
-	fails       map[int32]int       // consecutive errors per task
-	notBefore   map[int32]time.Time // a failing task does not run again before this
-	inFlight    map[int32]bool      // tasks with a run in progress; never dispatched twice
+	notFirst    map[int32]bool          // cached: true once a task has completed at least one run
+	fails       map[int32]int           // consecutive errors per task
+	interval    map[int32]time.Duration // each task's current check interval (see nextInterval)
+	notBefore   map[int32]time.Time     // a failing task does not run again before this
+	inFlight    map[int32]bool          // tasks with a run in progress; never dispatched twice
 	lastSuccess *atomic.Int64
 	lastAttempt *atomic.Int64
 	proxyCount  int64
@@ -314,7 +354,7 @@ func (r *platformRunner) nextEligible() Task {
 		if r.inFlight[task.ID()] || time.Now().Before(r.notBefore[task.ID()]) {
 			continue
 		}
-		if time.Since(r.lastRun[task.ID()]) >= minCycleTime {
+		if time.Since(r.lastRun[task.ID()]) >= r.intervalFor(task.ID()) {
 			r.lastRun[task.ID()] = time.Now()
 			r.inFlight[task.ID()] = true
 			return task
@@ -347,11 +387,24 @@ func (r *platformRunner) executeTask(ctx context.Context, task Task) {
 // its error streak. After an error the task waits backoffDelay before it can
 // run again; a success clears the streak. Returns the wait (zero on success)
 // and whether this was the task's first successful run.
+// intervalFor returns a task's check interval. Callers hold r.mu.
+func (r *platformRunner) intervalFor(taskID int32) time.Duration {
+	if d, ok := r.interval[taskID]; ok {
+		return d
+	}
+	return pollStart
+}
+
 func (r *platformRunner) recordResult(taskID int32, err error) (time.Duration, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.inFlight, taskID)
 	r.lastAttempt.Store(time.Now().UnixNano())
+	r.interval[taskID] = nextInterval(r.intervalFor(taskID), err)
+	if isRateLimited(err) {
+		// Not a failure: the task just checks less often from now on.
+		return r.interval[taskID], false
+	}
 	if err != nil {
 		r.fails[taskID]++
 		wait := backoffDelay(r.fails[taskID], err)
