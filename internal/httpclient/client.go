@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"sync"
@@ -97,7 +98,32 @@ func (c *Client) RotateProxy() error {
 	if c.rotator == nil {
 		return nil
 	}
-	proxy := c.rotator.Next()
+	return c.switchTo(c.rotator.Next())
+}
+
+// RotateProxyFor switches to the next proxy that is not cooling down for key
+// (a platform, e.g. "shopify"). If every proxy is cooling, it stays put and
+// returns how long until the first one is free.
+func (c *Client) RotateProxyFor(key string) (time.Duration, error) {
+	if c.rotator == nil {
+		return 0, nil
+	}
+	proxy, wait := c.rotator.NextFor(key)
+	if proxy == "" {
+		return wait, nil
+	}
+	return 0, c.switchTo(proxy)
+}
+
+// CoolCurrent puts the current proxy on a cooldown for key, for d.
+func (c *Client) CoolCurrent(key string, d time.Duration) {
+	if c.rotator != nil && c.currentProxy != "" {
+		c.rotator.Cool(key, c.currentProxy, d)
+	}
+}
+
+// switchTo makes proxy the current one. An empty or unchanged proxy is a no-op.
+func (c *Client) switchTo(proxy string) error {
 	if proxy == "" || proxy == c.currentProxy {
 		return nil
 	}
@@ -175,10 +201,63 @@ type ProxyRotator struct {
 	proxies []string
 	mu      sync.Mutex
 	index   int
+
+	// cool maps key+"|"+proxy to when that proxy may be used again for key
+	// (a platform). Shared by every task on this proxy list, so one store's
+	// 429 keeps all stores of that platform off the limited proxy.
+	cool map[string]time.Time
+	now  func() time.Time
 }
 
 func NewProxyRotator(proxies []string) *ProxyRotator {
-	return &ProxyRotator{proxies: proxies}
+	return &ProxyRotator{proxies: proxies, cool: make(map[string]time.Time), now: time.Now}
+}
+
+// NextFor returns the next proxy, round-robin, that is not cooling down for
+// key. If all are cooling it returns "" and the time until the first is free.
+func (r *ProxyRotator) NextFor(key string) (string, time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if len(r.proxies) == 0 {
+		return "", 0
+	}
+	now := r.now()
+	var soonest time.Duration
+	for i := 0; i < len(r.proxies); i++ {
+		proxy := r.proxies[r.index]
+		r.index = (r.index + 1) % len(r.proxies)
+		until, cooling := r.cool[key+"|"+proxy]
+		if !cooling || !now.Before(until) {
+			delete(r.cool, key+"|"+proxy)
+			return proxy, 0
+		}
+		if wait := until.Sub(now); soonest == 0 || wait < soonest {
+			soonest = wait
+		}
+	}
+	return "", soonest
+}
+
+// Cool keeps proxy off key's requests for d. A later expiry already set wins.
+func (r *ProxyRotator) Cool(key, proxy string, d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	until := r.now().Add(d)
+	if prev, ok := r.cool[key+"|"+proxy]; ok && prev.After(until) {
+		return
+	}
+	r.cool[key+"|"+proxy] = until
+	log.Printf("[proxy] cooling %s for %s for %v", proxyHost(proxy), key, d)
+}
+
+// proxyHost is the proxy's host without its login, for logs.
+func proxyHost(proxy string) string {
+	u, err := url.Parse(proxy)
+	if err != nil {
+		return "?"
+	}
+	return u.Hostname()
 }
 
 func (r *ProxyRotator) Next() string {

@@ -132,3 +132,18 @@ func TestFailureCountAndReset(t *testing.T) {
 		t.Fatal("lastSuccess or lastAttempt not set")
 	}
 }
+
+func TestCoolingWaitHasJitter(t *testing.T) {
+	err := &CoolingError{Wait: 40 * time.Second}
+	seen := map[time.Duration]bool{}
+	for i := 0; i < 20; i++ {
+		d := backoffDelay(1, err)
+		if d < 40*time.Second || d >= 45*time.Second {
+			t.Fatalf("wait %v, want 40s plus up to 5s", d)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("no jitter: every store would wake at the same moment")
+	}
+}

@@ -30,22 +30,10 @@ func (s *SearchShopify) FetchProducts(ctx context.Context) (*monitor.FetchResult
 	var totalDuration time.Duration
 	var totalBodySize int
 	var lastCache string
+	retries := 0
 
 	for page := 1; ; page++ {
-		if err := s.client.RotateProxy(); err != nil {
-			return nil, fmt.Errorf("failed to rotate proxy: %w", err)
-		}
-
-		url := productsURL(s.baseURL, page)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-
-		start := time.Now()
-		resp, err := s.client.Plain().Do(req)
-		fetchedAt := time.Now()
-		totalDuration += fetchedAt.Sub(start)
+		resp, fetchedAt, err := s.fetchPage(ctx, page, &retries, &totalDuration)
 		if err != nil {
 			return nil, err
 		}
@@ -100,6 +88,60 @@ func (s *SearchShopify) FetchProducts(ctx context.Context) (*monitor.FetchResult
 			Proxy:       s.client.CurrentProxyRaw(),
 		},
 	}, nil
+}
+
+// maxRetriesPerRun is how many 429'd pages one run may retry on another
+// proxy, so a widespread limit cannot turn one check into a burst of requests.
+const maxRetriesPerRun = 2
+
+// defaultCooldown is how long a proxy cools after a 429 without Retry-After.
+// Shopify sends Retry-After: 60.
+const defaultCooldown = time.Minute
+
+// fetchPage requests one products.json page through a proxy that is not
+// cooling down for Shopify. A 429 cools that proxy for the store's
+// Retry-After and retries the page on another proxy, up to maxRetriesPerRun
+// per run. If every proxy is cooling it returns a monitor.CoolingError.
+func (s *SearchShopify) fetchPage(ctx context.Context, page int, retries *int, totalDuration *time.Duration) (*http.Response, time.Time, error) {
+	for {
+		wait, err := s.client.RotateProxyFor(string(monitor.Shopify))
+		if err != nil {
+			return nil, time.Time{}, fmt.Errorf("failed to rotate proxy: %w", err)
+		}
+		if wait > 0 {
+			return nil, time.Time{}, &monitor.CoolingError{Wait: wait}
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, productsURL(s.baseURL, page), nil)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		start := time.Now()
+		resp, err := s.client.Plain().Do(req)
+		fetchedAt := time.Now()
+		*totalDuration += fetchedAt.Sub(start)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		if resp.StatusCode != http.StatusTooManyRequests {
+			return resp, fetchedAt, nil
+		}
+
+		proxyIP, _, _ := strings.Cut(s.client.CurrentProxyRaw(), ":")
+		limited := monitor.NewStatusError(resp, s.URL, page, proxyIP)
+		resp.Body.Close()
+		cool := limited.RetryAfter
+		if cool <= 0 {
+			cool = defaultCooldown
+		}
+		s.client.CoolCurrent(string(monitor.Shopify), cool)
+		if *retries >= maxRetriesPerRun {
+			// The proxy is cooling; the store itself need not wait 60 s.
+			limited.RetryAfter = 0
+			return nil, time.Time{}, limited
+		}
+		*retries++
+	}
 }
 
 func cacheStatus(resp *http.Response) string {

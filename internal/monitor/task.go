@@ -111,6 +111,16 @@ func (e *StatusError) Error() string {
 	return msg
 }
 
+// CoolingError means every proxy is cooling down after 429s for this
+// platform. The task should simply wait Wait before its next run.
+type CoolingError struct {
+	Wait time.Duration
+}
+
+func (e *CoolingError) Error() string {
+	return fmt.Sprintf("all proxies cooling down, next free in %v", e.Wait.Round(time.Second))
+}
+
 // NewStatusError describes a non-200 response. It reads the Retry-After
 // header (seconds or an HTTP date) and up to 120 bytes of the body.
 func NewStatusError(resp *http.Response, storeURL string, page int, proxyIP string) *StatusError {

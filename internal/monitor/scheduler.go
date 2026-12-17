@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,12 @@ const (
 // doubling from 2s, capped at 2 minutes, or 1 hour for a page that is gone.
 func backoffDelay(fails int, err error) time.Duration {
 	limit := backoffCap
+	// Every proxy is cooling: wait for the first to be free, plus up to 5 s
+	// of jitter so the stores do not all wake on the same proxy at once.
+	var ce *CoolingError
+	if errors.As(err, &ce) {
+		return ce.Wait + time.Duration(rand.Int64N(int64(5*time.Second)))
+	}
 	var se *StatusError
 	// The store said how long to wait: do exactly that (within reason).
 	if errors.As(err, &se) && se.RetryAfter > 0 {
